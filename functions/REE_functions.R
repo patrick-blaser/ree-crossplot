@@ -99,8 +99,11 @@ REE_NAMES <- c(La = "lanthanum", Ce = "cerium", Pr = "praseodymium", Nd = "neody
 # isotopes usually measured for each REE (first = preferred when several are available)
 PREF_MASS <- c(La = 139, Ce = 140, Pr = 141, Nd = 146, Sm = 147, Eu = 153, Gd = 157, Tb = 159, Dy = 163,
                Ho = 165, Er = 166, Tm = 169, Yb = 172, Lu = 175, Y = 89)
-REE_SYM_PATTERN <- "(?<![A-Za-z])(La|Ce|Pr|Nd|Sm|Eu|Gd|Tb|Dy|Ho|Er|Tm|Yb|Lu|Y)(?![a-z])"
-UNIT_WORDS <- "ppm|ppb|ppt|ng|ug|\u00b5g|mg|pg|g|pmol|nmol|umol|\u00b5mol|mmol|mol|conc|cps|counts?|mass|molar"
+# an element symbol on its own, optionally with a one-letter prefix for dissolved/particulate/total
+# ("dNd", "pLa", "tCe")
+REE_SYM_PATTERN <- "(?<![A-Za-z])[dpt]?(La|Ce|Pr|Nd|Sm|Eu|Gd|Tb|Dy|Ho|Er|Tm|Yb|Lu|Y)(?![a-z])"
+# a lowercase word after the symbol is fine ("La diss", "Nd dissolved", "La ppm"), except these
+NOT_CONC_WORDS <- "lab|id|no|nr|number|sample|anom|anomaly|ratio|star|rank|flag|qc|code|order|index"
 
 #' Element (La..Lu or Y) named in one header cell, or NA. A cell names an element when the symbol
 #' stands on its own ("La", "139La", "La139(LR)", "1:139La", "139  La  [ He ]", "La_ppm", "La [mg/kg]")
@@ -116,16 +119,16 @@ cell_element <- function(x) {
     if (grepl("*", s, fixed = TRUE)) next                           # anomalies such as Ce/Ce*
     parts <- strsplit(s, "/", fixed = TRUE)[[1]]                    # ratios such as La/Yb, 1:147Sm/1:149Sm
     if (length(parts) > 1 && sum(grepl(REE_SYM_PATTERN, parts, perl = TRUE)) >= 2) next
-    m <- gregexpr("(?<![A-Za-z])(La|Ce|Pr|Nd|Sm|Eu|Gd|Tb|Dy|Ho|Er|Tm|Yb|Lu|Y)(?![a-z])", s, perl = TRUE)
-    syms <- regmatches(s, m)[[1]]
+    m <- gregexpr(REE_SYM_PATTERN, s, perl = TRUE)
+    syms <- sub("^[dpt]", "", regmatches(s, m)[[1]])
     if (length(syms)) {
       pos <- m[[1]] + attr(m[[1]], "match.length")
       ok <- vapply(seq_along(syms), function(k) {
         rest <- substring(s, pos[k])
-        # "Nd lab #", "Ce anomaly": a following lowercase word that is not a unit
+        # "Nd lab #", "Ce anomaly": a following word that marks something other than a concentration
         w <- regmatches(rest, regexpr("^[ _.]+[a-z\u00b5]+", rest))
         if (!length(w)) return(TRUE)
-        grepl(paste0("^[ _.]+(", UNIT_WORDS, ")$"), w)
+        !grepl(paste0("^[ _.]+(", NOT_CONC_WORDS, ")$"), w)
       }, logical(1))
       syms <- unique(syms[ok])
     }
@@ -317,6 +320,7 @@ suggest_ree_mapping <- function(st) {
     if (grepl("rsd|%|\\bsd\\b|stdev|std ?dev|stderr|std ?err|error|\\berr\\b|\\b[12]s\\b|sigma|uncert|\\bunc\\b|\\blod\\b|\\bloq\\b|\\bdl\\b|detection|blank|\\bbkg\\b",
               col, ignore.case = TRUE)) s <- s - 5
     if (grepl("cps|counts|intensity", col, ignore.case = TRUE)) s <- s - 1
+    if (grepl("normali[sz]ed|\\bnorm\\b|/ ?(paas|pass|chondrite|shale|nasc|eus)\\b|_n\\b", col, ignore.case = TRUE)) s <- s - 2
     if (is.finite(ms[[col]])) s <- s + if (ms[[col]] == PREF_MASS[[e]]) 1 else 0.5
     s
   }

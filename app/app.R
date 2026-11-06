@@ -81,6 +81,7 @@ ui <- fluidPage(
           selectInput("ycol", "MREE/MREE* column", choices = NULL)),
         fluidRow(column(6, selectInput("id_col", "Sample ID column", choices = "(none)")),
                  column(6, selectInput("group_col", "Group column", choices = "(none)"))),
+        uiOutput("group_cont_ui"),
         selectizeInput("id_extra", "Further columns to carry into the results", choices = NULL, multiple = TRUE,
                        options = list(placeholder = "optional")),
         uiOutput("status"),
@@ -316,10 +317,36 @@ server <- function(input, output, session) {
     df <- raw_df()
     none <- function(v) if (is.null(v) || identical(v, "(none)")) NULL else v
     tryCatch(
-      prepare_user_data(df, input$mode, input$basis, cfg(), none(input$group_col), none(input$id_col),
+      prepare_user_data(df, input$mode, input$basis, cfg(), if (group_cont()) NULL else none(input$group_col), none(input$id_col),
                         input$xcol, input$ycol, lambda = lambda_on(), mapping = mapping_now()),
       error = function(e) list(error = conditionMessage(e)))
   })
+
+  # a numeric group column (e.g. "DOE [day]", depth, age) is shown as a continuous colour scale
+  group_numeric <- reactive({
+    df <- tryCatch(raw_df(), error = function(e) NULL); gc <- input$group_col
+    if (is.null(df) || is.null(gc) || !gc %in% names(df)) return(NULL)
+    raw <- trimws(as.character(df[[gc]])); raw <- raw[!is.na(raw) & nzchar(raw)]
+    v <- to_number(raw)
+    if (!length(raw) || mean(is.finite(v)) < 0.8 || length(unique(v[is.finite(v)])) < 3) return(NULL)
+    list(col = gc, n = length(unique(v[is.finite(v)])))
+  })
+  output$group_cont_ui <- renderUI({
+    gn <- group_numeric(); if (is.null(gn)) return(NULL)
+    checkboxInput("group_cont", sprintf("'%s' is numeric (%d values): continuous colour scale instead of groups", gn$col, gn$n),
+                  value = gn$n > 6)
+  })
+  group_cont <- reactive({
+    gn <- group_numeric(); if (is.null(gn)) return(FALSE)
+    if (is.null(input$group_cont)) gn$n > 6 else isTRUE(input$group_cont)
+  })
+  # when the scale is switched on or off, set Symbol fill and Colour by accordingly
+  fill_pending <- reactiveVal(NULL)
+  observeEvent(list(group_cont(), input$group_col), {
+    gn <- group_numeric()
+    if (group_cont() && !is.null(gn)) fill_pending(paste0("x:", gn$col))
+    else if (startsWith(isolate(input$fill_var) %||% "", "x:") || startsWith(isolate(input$spec_color) %||% "", "x:")) fill_pending("group")
+  }, ignoreInit = TRUE)
 
   user_all <- reactive({
     p <- tryCatch(prepped(), error = function(e) NULL)
@@ -368,9 +395,15 @@ server <- function(input, output, session) {
     ch
   })
   observeEvent(colour_choices(), {
-    ch <- colour_choices()
-    updateSelectInput(session, "fill_var", choices = ch, selected = isolate(input$fill_var))
-    updateSelectInput(session, "spec_color", choices = ch, selected = isolate(input$spec_color))
+    ch <- colour_choices(); want <- isolate(fill_pending())
+    if (!is.null(want) && want %in% ch) {
+      fill_pending(NULL)
+      updateSelectInput(session, "fill_var", choices = ch, selected = want)
+      updateSelectInput(session, "spec_color", choices = ch, selected = want)
+    } else {
+      updateSelectInput(session, "fill_var", choices = ch, selected = isolate(input$fill_var))
+      updateSelectInput(session, "spec_color", choices = ch, selected = isolate(input$spec_color))
+    }
   })
   observeEvent(lambda_on(), {
     if (lambda_on()) {

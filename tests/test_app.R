@@ -235,4 +235,22 @@ if (requireNamespace("readxl", quietly = TRUE)) testServer(app_path, {
   check("workbook: another sheet can be chosen", attr(raw_df(), "sheet") == "raw data")
 })
 
+# numeric group column: continuous colour scale
+testServer(app_path, {
+  pf <- normalizePath(file.path(app_path, "..", "tests", "data", "formats", "pangaea_diss_synthetic.tab"))
+  set_all(session, file = data.frame(name = "p.tab", datapath = pf, size = 1, type = "text/plain"),
+          id_col = "Sample label", group_col = "DOE [day]")
+  session$flushReact()
+  check("numeric group column: continuous scale offered and on (10 values), no groups",
+        grepl("is numeric", html(output$group_cont_ui)) && group_cont() && length(unique(user_data()$group)) == 1)
+  check("numeric group column: Symbol fill and Colour by were switched to it (request sent and consumed)",
+        is.null(fill_pending()) && "x:DOE [day]" %in% colour_choices())
+  fv <- colour_values("x:DOE [day]")
+  check("numeric group column: fill values are the numbers", is.numeric(fv$v) && max(fv$v, na.rm = TRUE) == 31)
+  session$setInputs(group_cont = FALSE)
+  check("numeric group column: can be used as categories instead", length(unique(user_data()$group)) == 10)
+  session$setInputs(group_col = "Event")
+  check("text group column: no continuous option", is.null(group_numeric()) && length(unique(user_data()$group)) == 2)
+})
+
 cat("\nAll", cnt, "app checks passed.\n")

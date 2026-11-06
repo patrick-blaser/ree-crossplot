@@ -223,6 +223,14 @@ check("cell_element: symbols, names and ratios",
       identical(cell_element(c("La", "139La", "La139(LR)", "1:139La", "139 -> 155  La  [ O2 ]", "Lanthanum [mg/kg]", "La_ppm",
                                "La/Yb", "Ce/Ce*", "1:147Sm/1:149Sm (7)", "Nd lab #", "Tm (ISTD)", "Label", "Yb.nmol/kg")),
                 c("La", "La", "La", "La", "La", "La", "La", NA, NA, NA, NA, NA, NA, "Yb")))
+check("cell_element: qualifiers after the symbol and d/p/t prefixes",
+      identical(cell_element(c("La diss [pmol/kg]", "Nd dissolved", "dNd [pmol/kg]", "pLa", "Lanthanum, dissolved", "Dy total",
+                               "Ce anomaly", "LREE diss [pmol/kg]", "DOE [day]", "Nd ratio")),
+                c("La", "Nd", "Nd", "La", "La", "Dy", NA, NA, NA, NA)))
+pd <- read_user_file(file.path(fdir, "pangaea_diss_synthetic.tab"), "pangaea_diss_synthetic.tab")
+check("PANGAEA layout 'La diss [pmol/kg]': all 14 REE mapped, LREE/MREE/HREE sums ignored, molar units",
+      all(attr(pd, "ree_mapping")[REE] == paste(REE, "diss [pmol/kg]")) &&
+      guess_basis_from_units(attr(pd, "ree_mapping")[REE])$basis == "molar")
 mm <- read_user_file(file.path(fdir, "agilent_two_row_header.csv")); m2 <- attr(mm, "ree_mapping"); m2[["La"]] <- NA
 check("an element can be unmapped by hand (then it is missing and interpolated or reported)",
       grepl("La", tryCatch(prepare_user_data(mm, "concentrations", "mass", default_cfg(), mapping = m2), error = function(e) conditionMessage(e))))
