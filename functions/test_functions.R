@@ -106,4 +106,24 @@ s <- REE_ratios(pg, append = FALSE)
 check("PANGAEA: basis guessed from '[mg/kg]'", all(s$basis == "mass"))
 for (k in names(pairs)) check(sprintf("PANGAEA / %s", k), same(s[[k]], a[[pairs[[k]]]]))
 cat("REE_read: PANGAEA file read as in the app; results agree\n")
+# ---- the embedded copy of the detection code is identical to the app's ----------------------------
+for (fn in c("cell_element", "cell_mass", "is_num_like", "read_sheet", "structure_sheet", "suggest_ree_mapping", "read_ree_table"))
+  check(sprintf("detection code in sync: %s", fn), identical(deparse(app[[fn]]), deparse(.ree_detect[[fn]])))
+
+# ---- instrument exports: REE_read() finds the same header rows and columns as the app ---------------
+for (f in list.files("tests/data/formats", full.names = TRUE)) {
+  if (grepl("xlsx$", f) && !requireNamespace("readxl", quietly = TRUE)) next
+  a <- local({ owd <- setwd("app"); on.exit(setwd(owd)); app$read_user_file(file.path("..", f), basename(f)) })
+  s <- REE_read(f)
+  check(sprintf("%s: same table and suggested columns", basename(f)),
+        identical(dim(a), dim(s)) && identical(names(a), names(s)) && identical(attr(a, "ree_mapping"), attr(s, "ree_mapping")))
+}
+ag <- REE_read("tests/data/formats/agilent_two_row_header.csv")
+a <- app$prepare_user_data(ag, "concentrations", "mass", app$default_cfg())$data
+s <- REE_ratios(ag, append = FALSE)
+for (k in names(pairs)) check(sprintf("Agilent export / %s", k), same(s[[k]], a[[pairs[[k]]]]))
+check("non-numeric entries are reported by REE_ratios()", any(grepl("Tm: <0.001", s$non_numeric)))
+s2 <- REE_ratios(ag, cols = c(Eu = grep("^151 Eu .*Conc\\. \\[ ppb \\]$", names(ag), value = TRUE)), append = FALSE)
+check("`cols` overrides a suggested column", !isTRUE(all.equal(s2$Eu_Eustar, s$Eu_Eustar)))
+cat("REE_read: instrument exports read as in the app; results agree\n")
 cat(sprintf("All %d checks passed.\n", n_pass))

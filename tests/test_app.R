@@ -29,7 +29,7 @@ testServer(app_path, {
         nrow(u) == 26 && sum(is.finite(u$x) & is.finite(u$y)) == 25)
   check("status reports plotted samples and the one sample lacking Gd",
         grepl("25 of 26", html(output$status)) && grepl("missing values", html(output$status)))
-  check("column mapping is listed", grepl("Columns used \\(14\\)", html(output$mapping)))
+  check("column mapping is summarised", grepl("14 of 14 REE", html(output$mapping_summary)))
   tb <- computed()
   check("computed table has the expected columns and a plot_status",
         all(c("row", "sample", "group", "HREE/LREE", "MREE/MREE*", "Ce/Ce*", "Gd/Gd*", "REE_roughness", "plot_status", "normalisation", "LREE_definition", "gap_method", "Gd_handling", "Ce_anomaly", "La/La*") %in% names(tb)) &&
@@ -204,6 +204,35 @@ testServer(app_path, {
   check("results table carries the dataset citation and DOI",
         all(tb$source_doi == "10.1594/PANGAEA.982625") && all(grepl("Paul", tb$source_dataset)))
   check("sample IDs come from the 'Sample label' column", tb$sample[1] == "172MUC 0-2 cm authigenic")
+})
+
+# instrument export with two header rows; mapping changed by hand
+testServer(app_path, {
+  agf <- normalizePath(file.path(app_path, "..", "tests", "data", "formats", "agilent_two_row_header.csv"))
+  set_all(session, file = data.frame(name = "agilent.csv", datapath = agf, size = 1, type = "text/csv"), id_col = "Sample Name")
+  check("Agilent export loads with all REE mapped; 5 of 6 rows plottable (one rinse row without data)",
+        grepl("14 of 14 REE", html(output$mapping_summary)) && sum(is.finite(user_data()$x)) == 5)
+  eu151 <- grep("^151 Eu .*Conc\\. \\[ ppb \\]$", names(raw_df()), value = TRUE)
+  x0 <- user_data()$Eu_Euanom
+  session$setInputs(map_Eu = eu151)
+  check("changing the Eu column in the mapping changes Eu/Eu*", identical(unname(mapping_now()[["Eu"]]), eu151) &&
+        !isTRUE(all.equal(user_data()$Eu_Euanom, x0)))
+  session$setInputs(map_La = "(none)")
+  check("unmapping La gives an informative message", grepl("Missing REE column", html(output$status)))
+  session$setInputs(map_La = attr(raw_df(), "ree_mapping")[["La"]])
+  tb <- computed()
+  check("non-numeric entries are listed in the results table", "non-numeric REE entries (set to missing)" %in% names(tb) &&
+        any(grepl("Tm: <0.001", tb[["non-numeric REE entries (set to missing)"]])))
+})
+
+# workbook: sheet selection
+if (requireNamespace("readxl", quietly = TRUE)) testServer(app_path, {
+  wbf <- normalizePath(file.path(app_path, "..", "tests", "data", "formats", "workbook_mass_row.xlsx"))
+  set_all(session, file = data.frame(name = "wb.xlsx", datapath = wbf, size = 1, type = "application/vnd.ms-excel"))
+  check("workbook: concentration sheet chosen and offered in the sheet selector",
+        attr(raw_df(), "sheet") == "conc. final" && grepl("raw data", html(output$sheet_ui)))
+  session$setInputs(sheet = "raw data")
+  check("workbook: another sheet can be chosen", attr(raw_df(), "sheet") == "raw data")
 })
 
 cat("\nAll", cnt, "app checks passed.\n")

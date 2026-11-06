@@ -23,7 +23,7 @@ jobs:
         with:
           use-public-rspm: true
       - name: Install R packages
-        run: Rscript -e 'install.packages(c("shiny", "ggplot2", "MASS", "shinylive"))'
+        run: Rscript -e 'install.packages(c("shiny", "ggplot2", "MASS", "readxl", "shinylive"))'
       - name: Run tests
         run: |
           export LC_ALL=C.UTF-8

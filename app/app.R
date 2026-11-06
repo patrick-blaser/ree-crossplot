@@ -3,6 +3,7 @@
 library(shiny)
 library(ggplot2)
 library(MASS)
+if (FALSE) library(readxl)   # Excel upload; listed so that shinylive bundles the package
 
 # R/*.R is sourced automatically by shiny (>= 1.5), in file-name order
 ref_all      <- load_reference()
@@ -38,6 +39,11 @@ ui <- fluidPage(
     .sect-body .form-group { margin-bottom: 8px; }
     .sect-body h5 { margin: 10px 0 4px 0; font-weight: 600; font-size: 13px; color: #444; }
     .map-table { font-size: 12px; }
+    details.map-box { border: 1px dashed #c5cbd2; border-radius: 4px; padding: 4px 8px; margin: 4px 0 8px 0; }
+    details.map-box > summary { cursor: pointer; font-size: 12.5px; }
+    details.map-box .form-group { margin-bottom: 4px; } details.map-box label { font-size: 12px; margin-bottom: 1px; }
+    details.map-box .selectize-input { font-size: 11.5px; min-height: 26px; padding: 3px 6px; }
+    details.map-box .selectize-dropdown { font-size: 11.5px; }
     .dl-row .btn { margin: 0 4px 6px 0; }
     .lam-note { display: none; color: #b3261e; font-size: 12px; margin: -4px 0 8px 0; }
     body.lam .lam-note { display: block; }
@@ -60,8 +66,9 @@ ui <- fluidPage(
     sidebarPanel(
       width = 4,
       section("1 · Your data", open = TRUE,
-        fileInput("file", NULL, accept = c(".csv", ".tsv", ".txt", ".tab", ".xlsx"),
-                  buttonLabel = "Browse…", placeholder = "CSV / TSV / PANGAEA .tab"),
+        fileInput("file", NULL, accept = c(".csv", ".tsv", ".txt", ".tab", ".xlsx", ".xls"),
+                  buttonLabel = "Browse…", placeholder = "CSV / TSV / Excel / PANGAEA .tab"),
+        uiOutput("sheet_ui"),
         checkboxInput("use_example", "Use example data (Labrador Sea seawater, Filippova et al. 2017)", FALSE),
         radioButtons("mode", NULL, inline = TRUE,
                      choices = c("REE concentrations" = "concentrations", "Pre-computed ratios" = "ratios")),
@@ -78,7 +85,13 @@ ui <- fluidPage(
                        options = list(placeholder = "optional")),
         uiOutput("status"),
         uiOutput("source_note"),
-        uiOutput("mapping")),
+        conditionalPanel("input.mode == 'concentrations'",
+          tags$details(class = "map-box", tags$summary(uiOutput("mapping_summary", inline = TRUE)),
+            div(class = "small-note", "Suggested from the column headers; change any element if needed. ",
+                "Columns with RSD, SD, errors or counts are ranked last. Pm is not used."),
+            do.call(tagList, lapply(split(c(REE, "Y"), ceiling(seq_along(c(REE, "Y")) / 2)), function(pair)
+              fluidRow(lapply(pair, function(el) column(6, selectizeInput(paste0("map_", el), el, choices = NULL,
+                                                                           options = list(placeholder = "(not mapped)")))))))))),
       section("2 · Normalisation & ratios",
         div(class = "lam-off",
           selectInput("norm", "Normalise to", choices = NORM_CHOICES, selected = DEFAULT_NORM),
@@ -223,7 +236,24 @@ server <- function(input, output, session) {
   raw_df <- reactive({
     if (isTRUE(input$use_example)) return(read_user_file(example_path))
     req(input$file)
-    read_user_file(input$file$datapath, input$file$name)
+    sh <- input$sheet
+    read_user_file(input$file$datapath, input$file$name, sheet = if (is.null(sh) || !nzchar(sh)) NULL else sh)
+  })
+  output$sheet_ui <- renderUI({
+    df <- tryCatch(raw_df(), error = function(e) NULL)
+    sheets <- if (is.null(df)) NULL else attr(df, "sheets")
+    if (length(sheets) < 2) return(NULL)
+    nre <- attr(df, "sheet_ree")
+    lab <- if (is.null(nre)) sheets else sprintf("%s (%d REE)", sheets, nre[sheets])
+    selectInput("sheet", "Sheet", choices = setNames(sheets, lab), selected = attr(df, "sheet"))
+  })
+
+  # column mapping: suggestion from the file, adjustable per element
+  map_state <- reactiveVal(NULL)
+  mapping_now <- reactive({
+    df <- raw_df(); m <- map_state(); sug <- attr(df, "ree_mapping")
+    if (is.null(m) || !identical(attr(m, "cols"), names(df))) return(sug)
+    m
   })
 
   observeEvent(input$file, updateCheckboxInput(session, "use_example", value = FALSE))
@@ -232,24 +262,54 @@ server <- function(input, output, session) {
     df <- tryCatch(raw_df(), error = function(e) NULL)
     req(df)
     nms <- names(df)
-    id_guess <- c("sample", "Sample label", "Sample code/label", "Label", "Sample ID", "Event")
-    id_guess <- id_guess[id_guess %in% nms]
+    sug <- attr(df, "ree_mapping"); cands <- attr(df, "ree_candidates")
+    m0 <- sug; attr(m0, "cols") <- nms; map_state(m0)
+    for (el in c(REE, "Y")) {
+      cc <- cands[[el]] %||% character()
+      ch <- c(list(`(not mapped)` = "(none)"),
+              if (length(cc)) list(Suggested = setNames(as.list(cc), cc)),
+              list(`Other columns` = setNames(as.list(setdiff(nms, cc)), setdiff(nms, cc))))
+      updateSelectizeInput(session, paste0("map_", el), choices = ch,
+                           selected = if (is.na(sug[[el]])) "(none)" else sug[[el]])
+    }
+    id_guess <- guess_id_column(nms)
     updateSelectInput(session, "id_col", choices = c("(none)", nms),
-                      selected = if (length(id_guess)) id_guess[1] else "(none)")
+                      selected = if (!is.null(id_guess)) id_guess else "(none)")
     # unit basis from the column names (e.g. "La [mg/kg]"), unless a 'basis' column decides per row
     if (is.null(find_basis_column(nms))) {
-      ub <- guess_basis_from_units(detect_ree_columns(nms))
+      ub <- guess_basis_from_units(sug[REE])
       if (ub$basis %in% c("mass", "molar")) updateRadioButtons(session, "basis", selected = ub$basis)
     }
-    nonree <- setdiff(nms, c(detect_ree_columns(nms), detect_y_column(nms)))
+    nonree <- setdiff(nms, stats::na.omit(sug))
     updateSelectInput(session, "group_col", choices = c("(none)", nonree),
                       selected = if ("group" %in% nms) "group" else "(none)")
     updateSelectizeInput(session, "id_extra", choices = nonree, selected = character(0))
     g <- guess_ratio_columns(nms)
     updateSelectInput(session, "xcol", choices = nms, selected = g$x)
     updateSelectInput(session, "ycol", choices = nms, selected = g$y)
-    enough <- length(check_ree_columns(names(detect_ree_columns(nms)), isolate(cfg()))) == 0
+    enough <- length(check_ree_columns(names(sug[REE])[!is.na(sug[REE])], isolate(cfg()))) == 0
     updateRadioButtons(session, "mode", selected = if (enough || is.na(g$x)) "concentrations" else "ratios")
+  })
+
+  lapply(c(REE, "Y"), function(el) {
+    id <- paste0("map_", el)
+    observeEvent(input[[id]], {
+      m <- map_state(); df <- tryCatch(raw_df(), error = function(e) NULL)
+      if (is.null(m) || is.null(df)) return()
+      v <- input[[id]]
+      if (identical(v, "(none)") || !nzchar(v)) v <- NA_character_ else if (!v %in% names(df)) return()
+      if (identical(unname(m[el]), v)) return()
+      m[el] <- v; map_state(m)
+    }, ignoreInit = TRUE)
+  })
+  output$mapping_summary <- renderUI({
+    df <- tryCatch(raw_df(), error = function(e) NULL)
+    if (is.null(df)) return(tags$span("Column mapping (load data first)"))
+    m <- mapping_now(); n <- sum(!is.na(m[REE]))
+    dup <- m[!is.na(m)]; dup <- unique(dup[duplicated(dup)])
+    tagList(tags$b(sprintf("Column mapping: %d of 14 REE%s", n, if (!is.na(m[["Y"]])) " + Y" else "")),
+            " – click to check or change",
+            if (length(dup)) tags$span(class = "status-warn", sprintf(" (one column used for several elements: %s)", paste(dup, collapse = ", "))))
   })
 
   prepped <- reactive({
@@ -257,7 +317,7 @@ server <- function(input, output, session) {
     none <- function(v) if (is.null(v) || identical(v, "(none)")) NULL else v
     tryCatch(
       prepare_user_data(df, input$mode, input$basis, cfg(), none(input$group_col), none(input$id_col),
-                        input$xcol, input$ycol, lambda = lambda_on()),
+                        input$xcol, input$ycol, lambda = lambda_on(), mapping = mapping_now()),
       error = function(e) list(error = conditionMessage(e)))
   })
 
@@ -404,7 +464,7 @@ server <- function(input, output, session) {
     if (is.null(df)) return(NULL)
     src <- attr(df, "source")
     nms <- names(df)
-    ub <- if (is.null(find_basis_column(nms))) guess_basis_from_units(detect_ree_columns(nms)) else NULL
+    ub <- if (is.null(find_basis_column(nms))) guess_basis_from_units(mapping_now()[REE]) else NULL
     list(src = src, ub = ub)
   })
   output$source_note <- renderUI({
@@ -424,6 +484,9 @@ server <- function(input, output, session) {
                                                            paste(ub$units, collapse = ", "), ub$basis))))
         if (ub$basis == "molar" && !any(grepl("pmol", ub$units)))
           out <- c(out, list(div(class = "status-warn", "The Spectra tab takes molar data as pmol/kg: its absolute values are scaled accordingly; ratios are unaffected.")))
+      } else if (identical(ub$basis, "counts")) {
+        out <- c(out, list(div(class = "status-warn", sprintf("The REE columns hold intensities (%s), not concentrations. Element sensitivities differ, so patterns and ratios of uncalibrated counts are not meaningful.",
+                                                             paste(ub$units, collapse = ", ")))))
       } else if (identical(ub$basis, "mixed")) {
         out <- c(out, list(div(class = "status-warn", sprintf("The REE columns have different units (%s): check them, or add a 'basis' column.",
                                                              paste(ub$units, collapse = ", ")))))
@@ -432,14 +495,6 @@ server <- function(input, output, session) {
     tagList(out)
   })
 
-  output$mapping <- renderUI({
-    p <- tryCatch(prepped(), error = function(e) NULL)
-    if (is.null(p) || !is.null(p$error) || nrow(p$mapping) == 0) return(NULL)
-    m <- p$mapping
-    tags$details(tags$summary(sprintf("Columns used (%d)", nrow(m))),
-      tags$table(class = "map-table table table-condensed",
-        lapply(seq_len(nrow(m)), function(i) tags$tr(tags$td(tags$b(m$element[i])), tags$td("←"), tags$td(m$column[i])))))
-  })
 
   # ---- reference data, arrays ------------------------------------------------------------------
   ref_used <- reactive({
@@ -497,7 +552,9 @@ server <- function(input, output, session) {
     num[intersect(names(num), c("row", "n_estimated", "n_REE_measured"))] <- FALSE
     out[num] <- lapply(out[num], function(v) signif(v, 5))
     nm <- c(x = "HREE/LREE", y = "MREE/MREE*", Ce_Ceanom = "Ce/Ce*", La_Laanom = "La/La*", Eu_Euanom = "Eu/Eu*",
-            Gd_Gdstar = "Gd/Gd*", Gd_anth = "Gd_anthropogenic (input units)", REE_rough = "REE_roughness")
+            Gd_Gdstar = "Gd/Gd*", Gd_anth = "Gd_anthropogenic (input units)", REE_rough = "REE_roughness",
+            non_numeric = "non-numeric REE entries (set to missing)")
+    if ("non_numeric" %in% names(out) && !any(nzchar(out$non_numeric))) out$non_numeric <- NULL
     names(out)[match(names(nm), names(out), nomatch = 0)] <- nm[names(nm) %in% names(out)]
     ids <- c("row", "sample", "group")
     ex <- p$extra[, intersect(input$id_extra, names(p$extra)), drop = FALSE]

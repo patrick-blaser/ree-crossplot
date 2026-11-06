@@ -190,10 +190,47 @@ ur <- prepare_user_data(read_user_file(rt), "ratios", xcol = "HREE/LREE", ycol =
 check("pre-computed ratio upload", near(ur$data$x, c(1.5, 3)) && near(ur$data$y, c(1.2, 0.9)))
 gr <- guess_ratio_columns(c("id", "HREE/LREE", "MREE/MREE*"))
 check("ratio columns are guessed", gr$x == "HREE/LREE" && gr$y == "MREE/MREE*")
+# --- reading instrument exports and other layouts (synthetic files in tests/data/formats) ---
+fdir <- "../tests/data/formats"
+ag <- read_user_file(file.path(fdir, "agilent_two_row_header.csv"))
+mp <- attr(ag, "ree_mapping")
+check("Agilent export: two header rows combined; Conc. column chosen over RSD for all 14 REE and Y",
+      all(!is.na(mp)) && all(grepl("Conc\\. \\[ ppb \\]", mp)) && !any(grepl("RSD", mp)))
+check("Agilent export: of two Eu isotopes the usual one (153) is suggested, the other is offered",
+      grepl("^153", mp[["Eu"]]) && length(attr(ag, "ree_candidates")$Eu) >= 3)
+check("Agilent export: data start after the header rows, sample names found", nrow(ag) == 6 && guess_id_column(names(ag)) == "Sample Name")
+ua <- prepare_user_data(ag, "concentrations", "mass", default_cfg(), id_col = "Sample Name")
+check("non-numeric entries ('<0.001') become missing and are listed per sample",
+      is.na(ua$conc$Tm[2]) && grepl("Tm: <0.001", ua$data$non_numeric[2]) && any(grepl("non-numeric", ua$messages)))
+check("units are read from combined headers (Conc. [ ppb ] -> mass)", identical(guess_basis_from_units(mp[REE])$basis, "mass"))
+el <- read_user_file(file.path(fdir, "element_multirow_header.csv"))
+check("Element XR export: five header rows, 6 data rows, intensities recognised as counts",
+      nrow(el) == 6 && sum(!is.na(attr(el, "ree_mapping")[REE])) == 14 &&
+      identical(guess_basis_from_units(attr(el, "ree_mapping")[REE])$basis, "counts"))
+np <- read_user_file(file.path(fdir, "neptune_run_prefixed.csv"))
+mn <- attr(np, "ree_mapping")
+check("run-prefixed isotopes (1:146Nd): preferred isotopes chosen, isotope-ratio columns ignored",
+      mn[["Nd"]] == "1:146Nd" && mn[["Gd"]] == "2:157Gd" && !any(grepl("/", mn, fixed = TRUE)))
+check("text rows inside the data ('factors off', a repeated header) do not break reading", nrow(np) == 10)
+if (requireNamespace("readxl", quietly = TRUE)) {
+  wb <- read_user_file(file.path(fdir, "workbook_mass_row.xlsx"), "workbook_mass_row.xlsx")
+  check("workbook: the concentration sheet is chosen; the row of masses below the header is skipped",
+        attr(wb, "sheet") == "conc. final" && nrow(wb) == 4 && all(names(wb)[1:2] == c("#", "Label")))
+  check("workbook: another sheet can be read on request",
+        attr(read_user_file(file.path(fdir, "workbook_mass_row.xlsx"), "workbook_mass_row.xlsx", sheet = "raw data"), "sheet") == "raw data")
+}
+check("cell_element: symbols, names and ratios",
+      identical(cell_element(c("La", "139La", "La139(LR)", "1:139La", "139 -> 155  La  [ O2 ]", "Lanthanum [mg/kg]", "La_ppm",
+                               "La/Yb", "Ce/Ce*", "1:147Sm/1:149Sm (7)", "Nd lab #", "Tm (ISTD)", "Label", "Yb.nmol/kg")),
+                c("La", "La", "La", "La", "La", "La", "La", NA, NA, NA, NA, NA, NA, "Yb")))
+mm <- read_user_file(file.path(fdir, "agilent_two_row_header.csv")); m2 <- attr(mm, "ree_mapping"); m2[["La"]] <- NA
+check("an element can be unmapped by hand (then it is missing and interpolated or reported)",
+      grepl("La", tryCatch(prepare_user_data(mm, "concentrations", "mass", default_cfg(), mapping = m2), error = function(e) conditionMessage(e))))
+
 # PANGAEA .tab (Paul, 2025, https://doi.org/10.1594/PANGAEA.982625, CC-BY 4.0)
 pg <- read_user_file("../tests/data/MSM96_So268_REE.tab", "MSM96_So268_REE.tab")
 check("PANGAEA .tab: metadata header skipped, 26 rows and 23 columns read",
-      nrow(pg) == 26 && ncol(pg) == 23 && names(pg)[1] == "Event" && is.numeric(pg[["La [mg/kg]"]]))
+      nrow(pg) == 26 && ncol(pg) == 23 && names(pg)[1] == "Event" && all(is.finite(to_number(pg[["La [mg/kg]"]]))))
 check("PANGAEA .tab: dataset citation and DOI kept (not the bundle)",
       attr(pg, "source")$doi == "10.1594/PANGAEA.982625" && !grepl("In:", attr(pg, "source")$citation))
 pcols <- detect_ree_columns(names(pg))

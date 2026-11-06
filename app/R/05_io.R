@@ -2,43 +2,21 @@
 # Reading and checking user uploads
 # ---------------------------------------------------------------------------
 
-#' Read a user file (csv / tsv / txt / PANGAEA .tab; xlsx if readxl is available).
-#' PANGAEA files start with a metadata block between "/* DATA DESCRIPTION:" and "*/"; it is skipped
-#' and the dataset citation, DOI and licence are kept in attr(, "source").
-read_user_file <- function(path, name = basename(path)) {
-  ext <- tolower(tools::file_ext(name))
-  if (ext %in% c("xlsx", "xls")) {
-    if (!requireNamespace("readxl", quietly = TRUE)) {
-      stop("Excel files are not supported in this build - please export your sheet as CSV.")
-    }
-    return(as.data.frame(readxl::read_excel(path), stringsAsFactors = FALSE))
-  }
-  lines <- readLines(path, warn = FALSE, encoding = "UTF-8")
-  if (length(lines)) lines[1] <- sub("^\ufeff", "", lines[1])
-  first <- which(nzchar(trimws(lines)))[1]
-  if (is.na(first)) stop("The file is empty.")
-  src <- NULL
-  if (startsWith(trimws(lines[first]), "/*")) {               # PANGAEA metadata header
-    end <- which(trimws(lines) == "*/" | grepl("\\*/\\s*$", lines))
-    end <- end[end >= first][1]
-    if (is.na(end)) stop("The file starts with a '/*' header that is never closed ('*/').")
-    src <- parse_pangaea_header(lines[first:end])
-    lines <- lines[-seq_len(end)]
-    first <- which(nzchar(trimws(lines)))[1]
-    if (is.na(first)) stop("The file contains no data table after its header.")
-  }
-  lines <- lines[first:length(lines)]
-  hdr <- lines[1]
-  seps <- c(`,` = lengths(regmatches(hdr, gregexpr(",", hdr))),
-            `;` = lengths(regmatches(hdr, gregexpr(";", hdr))),
-            `\t` = lengths(regmatches(hdr, gregexpr("\t", hdr))))
-  sep <- if (!is.null(src)) "\t" else names(which.max(seps))
-  dec <- if (sep == ";") "," else "."
-  con <- textConnection(lines, encoding = "UTF-8"); on.exit(close(con))
-  df <- utils::read.table(con, header = TRUE, sep = sep, dec = dec, quote = if (is.null(src)) "\"" else "",
-                          comment.char = "", stringsAsFactors = FALSE, check.names = FALSE,
-                          na.strings = c("NA", "", "n.d.", "nd", "NaN"), strip.white = TRUE)
-  if (!is.null(src)) attr(df, "source") <- src
+#' Read a user file: CSV/TSV/TXT, PANGAEA .tab (metadata header skipped) or an Excel sheet (XLS/XLSX).
+#' Header rows and the first data row are found automatically (see 10_detect.R), so instrument
+#' exports with several header rows work; each column is named from all its header rows.
+#' All columns are returned as text; attributes: "ree_mapping" (suggested column per element),
+#' "ree_candidates", "sheets", "sheet", "sheet_ree" (REE found per sheet), "source" (PANGAEA citation).
+read_user_file <- function(path, name = basename(path), sheet = NULL) {
+  r <- read_ree_table(path, name, sheet)
+  df <- r$df
+  if (!ncol(df)) stop("No table found in the file.")
+  attr(df, "ree_mapping") <- r$mapping
+  attr(df, "ree_candidates") <- r$candidates
+  attr(df, "sheets") <- r$sheets
+  attr(df, "sheet") <- r$sheet
+  attr(df, "sheet_ree") <- r$sheet_ree
+  attr(df, "spreadsheet_cols") <- r$spreadsheet_cols
   df
 }
 
@@ -60,24 +38,30 @@ parse_pangaea_header <- function(h) {
        licence = field("License"))
 }
 
-#' Map column names to REE symbols. A column matches when it starts with an element symbol that
-#' is not followed by another letter or a slash ("La", "La_ppm", "Nd (ppb)", "Yb [mg/kg]", ...;
-#' ratios such as "Ce/Ce*" or "La/Yb" are not taken for the element).
-REE_COL_PATTERN <- "^[A-Za-z]{2}(?![A-Za-z]|\\s*/)"
+#' Map column names to REE symbols ("La", "La_ppm", "Nd (ppb)", "Yb [mg/kg]", "139La", ...; ratios such
+#' as "Ce/Ce*" or "La/Yb" are not taken for the element). First matching column per element.
 detect_ree_columns <- function(nms) {
-  m <- regmatches(nms, regexpr(REE_COL_PATTERN, nms, perl = TRUE))
-  sym <- rep(NA_character_, length(nms))
-  hit <- grepl(REE_COL_PATTERN, nms, perl = TRUE)
-  sym[hit] <- m
-  idx <- match(tolower(sym), tolower(REE))
-  out <- setNames(nms[!is.na(idx)], REE[idx[!is.na(idx)]])
-  out[!duplicated(names(out))]
+  e <- cell_element(nms)
+  ok <- !is.na(e) & e %in% REE
+  out <- setNames(nms[ok], e[ok])
+  out <- out[!duplicated(names(out))]
+  out[REE[REE %in% names(out)]]
 }
 
 #' Name of the yttrium column ("Y", "Y_ppm", "Y (ppb)" ...), or NULL
 detect_y_column <- function(nms) {
-  hit <- grep("^Y(?![A-Za-z]|\\s*/)", nms, perl = TRUE, value = TRUE)
+  e <- cell_element(nms)
+  hit <- nms[!is.na(e) & e == "Y"]
   if (length(hit)) hit[1] else NULL
+}
+
+#' Most likely sample-ID column (last header part "Sample Name", "Sample label", "sample", "Label" ...)
+guess_id_column <- function(nms) {
+  last <- tolower(trimws(sub("^.*\\|", "", nms)))
+  pats <- c("^sample.?name$", "^sample.?label$", "^sample.?code(/label)?$", "^sample.?id$", "^sample$", "^label$",
+            "^name$", "^id$", "^event$")
+  for (p in pats) { k <- which(grepl(p, last)); if (length(k)) return(nms[k[1]]) }
+  NULL
 }
 
 #' Sort labels "naturally" and case-insensitively: sample2 < sample10, a < B
@@ -99,6 +83,18 @@ classify_basis <- function(u) {
   ifelse(grepl("^mass$|ppm|ppb|ppt|g/g|g/kg|g/t|g g|mg|\u00b5g|ug|ng|pg", u, ignore.case = TRUE), "mass", NA_character_))
 }
 
+#' Unit named anywhere in a column name: list(unit = text found or NA, class = "mass"/"molar"/"counts"/NA)
+unit_in_name <- function(nm) {
+  pats <- c(molar = "(?<![A-Za-z])(p|n|\u00b5|u|m)?mol(/(k?g|l|ml))?(?![A-Za-z])",
+            mass = "(?<![A-Za-z])(ppm|ppb|ppt|(p|n|\u00b5|u|m)?g/(k?g|t|l|ml)|g/t)(?![A-Za-z])",
+            counts = "(?<![A-Za-z])(cps|counts?|intensity)(?![A-Za-z])")
+  for (k in names(pats)) {
+    m <- regmatches(nm, regexpr(pats[[k]], nm, perl = TRUE, ignore.case = TRUE))
+    if (length(m)) return(list(unit = m, class = k))
+  }
+  list(unit = NA_character_, class = NA_character_)
+}
+
 #' Name of a column giving the basis or unit per row ("basis", "unit" or "units", any case), or NULL
 find_basis_column <- function(nms) {
   hit <- nms[tolower(trimws(nms)) %in% c("basis", "unit", "units")]
@@ -108,14 +104,13 @@ find_basis_column <- function(nms) {
 #' Unit basis from the units in the REE column names ("La [mg/kg]", "Nd_pmol/kg", "Ce (ppb)" ...)
 #' @return list(basis = "mass"/"molar"/"mixed"/NA, units = distinct unit strings found)
 guess_basis_from_units <- function(cols) {
-  u <- vapply(cols, function(nm) {
-    b <- regmatches(nm, regexpr("\\[[^]]+\\]|\\([^)]+\\)", nm))
-    if (length(b)) gsub("^[[(]|[])]$", "", b) else sub("^[A-Za-z]{2}[ _.]*", "", nm)
-  }, character(1))
-  cls <- classify_basis(u)
-  units <- unique(u[nzchar(u)])
-  if (all(is.na(cls))) return(list(basis = NA_character_, units = units))
-  if (any(is.na(cls)) || length(unique(cls)) > 1) return(list(basis = "mixed", units = units))
+  cols <- cols[!is.na(cols)]
+  ui <- lapply(cols, unit_in_name)
+  u <- unname(vapply(ui, `[[`, character(1), "unit")); cls <- unname(vapply(ui, `[[`, character(1), "class"))
+  units <- unique(u[!is.na(u)])
+  if (!length(cols) || all(is.na(cls))) return(list(basis = NA_character_, units = units))
+  if (all(cls == "counts", na.rm = TRUE) && !anyNA(cls)) return(list(basis = "counts", units = units))
+  if (anyNA(cls) || length(unique(cls)) > 1) return(list(basis = "mixed", units = units))
   list(basis = cls[1], units = units)
 }
 
@@ -152,9 +147,13 @@ read_norm_file <- function(path, name = basename(path)) {
 #'   for which element, `extra` holds all other columns of the file, `conc` the Y + La..Lu table and
 #'   `meas` a logical matrix of measured values (all row-aligned with `data`; `data$row` is the row
 #'   number in the uploaded file)
+#' @param mapping optional named character vector element -> column (La..Lu, optionally Y; NA = not
+#'   used). Default: the suggestion stored with the file (attr "ree_mapping") or the column names.
 prepare_user_data <- function(df, mode = "concentrations", basis = "mass", cfg = default_cfg(),
-                              group_col = NULL, id_col = NULL, xcol = NULL, ycol = NULL, lambda = FALSE) {
+                              group_col = NULL, id_col = NULL, xcol = NULL, ycol = NULL, lambda = FALSE,
+                              mapping = NULL) {
   msgs <- character()
+  map_in <- mapping
   keep <- rowSums(!is.na(df)) > 0
   row_id <- which(keep)                       # row number in the file (header not counted)
   df <- df[keep, , drop = FALSE]
@@ -177,16 +176,30 @@ prepare_user_data <- function(df, mode = "concentrations", basis = "mass", cfg =
     used <- c(xcol, ycol)
     if (isTRUE(lambda)) msgs <- c(msgs, "Lambda space needs REE concentrations; it is not available for pre-computed ratios.")
   } else {
-    cols <- detect_ree_columns(names(df))
+    ree_map <- map_in
+    if (is.null(ree_map)) ree_map <- attr(df, "ree_mapping")
+    if (is.null(ree_map)) ree_map <- c(detect_ree_columns(names(df)), Y = detect_y_column(names(df)) %||% NA_character_)
+    ree_map <- ree_map[!is.na(ree_map) & ree_map %in% names(df)]
+    cols <- ree_map[intersect(REE, names(ree_map))]
     miss <- check_ree_columns(names(cols), cfg)
     if (length(miss)) {
       stop("Missing REE column(s): ", paste(miss, collapse = ", "),
-           ". Column names must start with the element symbol (e.g. 'La', 'La_ppm').")
+           ". Assign them under 'Column mapping', or name the columns with the element symbol (e.g. 'La', 'La_ppm').")
     }
     conc <- as.data.frame(matrix(NA_real_, nrow(df), length(REE), dimnames = list(NULL, REE)))
     for (el in names(cols)) conc[[el]] <- to_number(df[[cols[[el]]]])
-    ycol_name <- detect_y_column(names(df))
+    ycol_name <- if ("Y" %in% names(ree_map)) ree_map[["Y"]] else NULL
     conc$Y <- if (!is.null(ycol_name)) to_number(df[[ycol_name]]) else NA_real_    # spectra tab only
+    # entries that are not numbers ("<0.001", "n.d.") become missing; keep the text for the results table
+    txt <- character(nrow(df))
+    for (el in c(if (!is.null(ycol_name)) "Y", names(cols))) {
+      raw <- trimws(as.character(df[[if (el == "Y") ycol_name else cols[[el]]]]))
+      bad <- !is.na(raw) & nzchar(raw) & is.na(conc[[el]])
+      txt[bad] <- paste0(txt[bad], ifelse(nzchar(txt[bad]), "; ", ""), el, ": ", raw[bad])
+    }
+    n_txt <- sum(nzchar(txt))
+    if (n_txt) msgs <- c(msgs, sprintf("%d sample(s) have non-numeric REE entries (e.g. '%s'); they are treated as missing and listed in the results table.",
+                                     n_txt, sub("^[A-Za-z]+: ", "", strsplit(txt[nzchar(txt)][1], "; ")[[1]][1])))
     cm <- as.matrix(conc[, c("Y", REE)])
     nonpos <- sum(!is.na(cm) & cm <= 0, na.rm = TRUE)
     if (nonpos) msgs <- c(msgs, sprintf("%d zero/negative concentration value(s) were treated as missing.", nonpos))
@@ -205,7 +218,7 @@ prepare_user_data <- function(df, mode = "concentrations", basis = "mass", cfg =
                       Ce_Ceanom = r$Ce_Ceanom, La_Laanom = r$La_Laanom, Eu_Euanom = r$Eu_Euanom,
                       Gd_Gdstar = r$Gd_Gdstar, Gd_anth = r$Gd_anth, REE_rough = r$REE_rough,
                       n_estimated = r$n_estimated, n_REE_measured = rowSums(meas[, REE, drop = FALSE]),
-                      basis = rep_len(b, nrow(df)), stringsAsFactors = FALSE)
+                      basis = rep_len(b, nrow(df)), non_numeric = txt, stringsAsFactors = FALSE)
     if (isTRUE(lambda)) {
       bl <- blambda(conc, b, anomalies = c(Gd = identical(cfg$gd, "ignore")))
       out$lx <- -bl$lambda1; out$ly <- -bl$lambda2
@@ -220,7 +233,7 @@ prepare_user_data <- function(df, mode = "concentrations", basis = "mass", cfg =
       used <- c(used, ycol_name)
     }
     nm <- setdiff(REE, names(cols))
-    if (length(nm)) msgs <- c(msgs, sprintf("Not in the file: %s.", paste(nm, collapse = ", ")))
+    if (length(nm)) msgs <- c(msgs, sprintf("Not mapped: %s.", paste(nm, collapse = ", ")))
     if (identical(cfg$gap, "interpolate") && any(out$n_estimated > 0, na.rm = TRUE)) {
       msgs <- c(msgs, sprintf("%d sample(s) have estimated Pr/Tb/Tm/Lu (log-linear interpolation of neighbours).",
                               sum(out$n_estimated > 0, na.rm = TRUE)))

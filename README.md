@@ -18,7 +18,7 @@ The MREE/MREE\* vs HREE/LREE diagram was introduced by Martin et al. (2010); Du 
 
 The sidebar has six collapsible sections.
 
-1. **Your data**: upload a CSV/TSV or a PANGAEA `.tab` file (or tick *Use example data*; uploading a file unticks it), choose concentrations or ratios, the unit basis (mass or molar; a column named `basis` or `unit` with mass/molar or units such as ppm, mg/kg or pmol/kg sets it per row, otherwise units in the column names are used), ID and group columns, and further columns to carry into the results. The columns recognised as REE (and Y) are listed under the status message. For PANGAEA files the metadata header is skipped, the dataset citation and DOI are shown and written into the results table, and the unit basis is set from the units in the column names (e.g. `La [mg/kg]`); columns such as `Ce/Ce*` or `La/Yb` are not mistaken for the elements.
+1. **Your data**: upload a CSV/TSV, an Excel sheet (XLS/XLSX; choose the sheet if there are several) or a PANGAEA `.tab` file (or tick *Use example data*; uploading a file unticks it), choose concentrations or ratios, the unit basis (mass or molar; a column named `basis` or `unit` with mass/molar or units such as ppm, mg/kg or pmol/kg sets it per row, otherwise units in the column names are used), ID and group columns, and further columns to carry into the results. Instrument exports with several header rows (e.g. `139 La [ He ]` over `Conc. [ ppb ]` and `Conc. RSD`, run-prefixed isotopes such as `1:146Nd`, a row of masses under the element names) are read directly: the header block and the first data row are found automatically, and each column is named from all its header rows. Under *Column mapping* the app suggests one column per element (concentrations before RSD, SD or count columns; usual isotopes such as 146Nd or 153Eu first), and every suggestion can be changed. Entries that are not numbers (e.g. `<0.001`, `n.d.`) are treated as missing and listed per sample in the results table. For PANGAEA files the metadata header is skipped and the dataset citation and DOI are shown and written into the results table; columns such as `Ce/Ce*` or `La/Yb` are not mistaken for the elements.
 2. **Normalisation & ratios**: normalising reference (PAAS Pourmand et al. 2012 by default; PAAS McLennan 1989, NASC, EUS Bau et al. 2018, CI chondrites after Pourmand 2012 or O'Neill 2016, or your own one-row reference file), LREE definition (La-Pr-Nd or Pr-Nd-Sm) gap method (interpolate, group mean, none) and the Ce/Ce\* definition.
 3. **Screening & symbols**: symbol fill by group, a numeric column (e.g. age, depth), REE roughness or Gd/Gd\*; an optional roughness limit; a minimum number of measured REE and required elements; group visibility (tick a single group to show only that one, or untick groups to exclude them). Screening applies to your data only.
 4. **Plot**: λ space (experimental), log10 axes (both axes together), legend on/off, plot window, field coverage and smoothness, point size and optional density fields for your own groups.
@@ -55,7 +55,7 @@ To reproduce Fig. 3 of Blaser et al. (2020), choose PAAS McLennan (1989) and unt
 
 ## Verification
 
-`tests/run_tests.R` covers the core calculations, lambda module, arrays, fields and file reading (including a PANGAEA `.tab` file in `tests/data/`); `tests/test_app.R` exercises the Shiny server logic. From the repository root:
+`tests/run_tests.R` covers the core calculations, lambda module, arrays, fields and file reading (including a PANGAEA `.tab` file and synthetic instrument exports in `tests/data/`); `tests/test_app.R` exercises the Shiny server logic. From the repository root:
 
 ```sh
 export LC_ALL=C.UTF-8
@@ -82,7 +82,7 @@ The app is published with GitHub Pages: each push to the repository runs the wor
 - `REE_ratios()`: HREE/LREE, MREE/MREE\*, Ce/Ce\*, La/La\*, Eu/Eu\*, Gd/Gd\*, anthropogenic Gd, REE roughness and the screening flags;
 - `REE_lambda()`: λ0–λ4 and τ1–τ4 (BLambdaR port) with λ roughness;
 - `REE_spectrum()`: normalised REE patterns as a table and a ggplot2 figure;
-- `REE_read()`: reads CSV, TSV and PANGAEA `.tab` files (metadata header skipped, dataset citation kept).
+- `REE_read()`: reads CSV, TSV, Excel and PANGAEA `.tab` files exactly as the app does (multi-row headers, metadata header skipped, dataset citation kept) and stores the suggested column per element in `attr(x, "ree_mapping")`, which the other functions use; override it with their `cols` argument.
 
 ```r
 source("functions/REE_functions.R")
