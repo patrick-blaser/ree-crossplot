@@ -177,8 +177,16 @@ prepare_user_data <- function(df, mode = "concentrations", basis = "mass", cfg =
     if (isTRUE(lambda)) msgs <- c(msgs, "Lambda space needs REE concentrations; it is not available for pre-computed ratios.")
   } else {
     ree_map <- map_in
-    if (is.null(ree_map)) ree_map <- attr(df, "ree_mapping")
-    if (is.null(ree_map)) ree_map <- c(detect_ree_columns(names(df)), Y = detect_y_column(names(df)) %||% NA_character_)
+    if (is.null(ree_map)) {
+      # suggestion stored when the file was read; elements whose column is gone (renamed or added
+      # afterwards) are taken from the column names
+      by_name <- c(detect_ree_columns(names(df)), Y = detect_y_column(names(df)) %||% NA_character_)
+      ree_map <- attr(df, "ree_mapping")
+      if (is.null(ree_map)) ree_map <- by_name else {
+        gone <- setdiff(names(by_name), names(ree_map)[!is.na(ree_map) & ree_map %in% names(df)])
+        ree_map[gone] <- by_name[gone]
+      }
+    }
     ree_map <- ree_map[!is.na(ree_map) & ree_map %in% names(df)]
     cols <- ree_map[intersect(REE, names(ree_map))]
     miss <- check_ree_columns(names(cols), cfg)

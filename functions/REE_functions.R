@@ -420,7 +420,11 @@ read_ree_table <- function(path, name = basename(path), sheet = NULL) {
 .ree_prepare <- function(data, cols = NULL) {
   sug <- attr(data, "ree_mapping")                     # set by REE_read()
   data <- as.data.frame(data, stringsAsFactors = FALSE, check.names = FALSE)
-  det <- if (!is.null(sug)) { s2 <- sug[.REE]; s2[!is.na(s2) & s2 %in% names(data)] } else .ree_detect_columns(names(data))
+  det <- .ree_detect_columns(names(data))
+  if (!is.null(sug)) {                                 # stored suggestion first; renamed columns by name
+    s2 <- sug[.REE]; s2 <- s2[!is.na(s2) & s2 %in% names(data)]
+    det <- c(s2, det[setdiff(names(det), names(s2))]); det <- det[.REE[.REE %in% names(det)]]
+  }
   if (!is.null(cols)) {
     bad <- setdiff(unname(cols), names(data))
     if (length(bad)) stop("Column(s) not found in `data`: ", paste(bad, collapse = ", "))
