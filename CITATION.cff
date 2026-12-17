@@ -10,8 +10,8 @@ authors:
 repository-code: "https://github.com/patrick-blaser/ree-crossplot"
 url: "https://patrick-blaser.github.io/ree-crossplot/"
 license: MIT
-version: "1.2.0"
-date-released: "2026-11-02"
+version: "1.5.0"
+date-released: "2026-12-17"
 keywords:
   - rare earth elements
   - REE patterns

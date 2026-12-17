@@ -216,17 +216,22 @@ prepare_user_data <- function(df, mode = "concentrations", basis = "mass", cfg =
     b <- rep_len(tolower(trimws(as.character(basis))), nrow(df))
     if (!is.null(bcol)) {                      # per-row basis or unit column ("basis", "unit", "units")
       bc <- classify_basis(df[[bcol]])
-      if (any(is.na(bc))) msgs <- c(msgs, sprintf(
-        "%d row(s) with an unrecognised entry in the '%s' column use the basis selected above.", sum(is.na(bc)), bcol))
+      braw <- trimws(as.character(df[[bcol]]))
+      unrec <- is.na(bc) & !is.na(braw) & nzchar(braw)
+      if (any(unrec)) msgs <- c(msgs, sprintf(
+        "%d row(s) with an unrecognised entry in the '%s' column use the basis selected above.", sum(unrec), bcol))
       b[!is.na(bc)] <- bc[!is.na(bc)]
     }
     lg <- if (identical(cfg$gd_method, "BLambdaR")) lambda_gd_anomaly(conc, b) else NULL
     r <- ree_ratios(conc, b, cfg, lambda_gd_anom = lg)
+    sum_ree <- rowSums(ifelse(meas[, REE, drop = FALSE], cm[, REE, drop = FALSE], 0))   # sum of the measured REE
+    sum_ree[rowSums(meas[, REE, drop = FALSE]) == 0] <- NA_real_
+    rough_els <- attr(r, "rough_els")
     out <- data.frame(row = row_id, sample = sample, group = group, x = r$HREE_LREE, y = r$MREE_MREEstar,
                       Ce_Ceanom = r$Ce_Ceanom, La_Laanom = r$La_Laanom, Eu_Euanom = r$Eu_Euanom,
                       Gd_Gdstar = r$Gd_Gdstar, Gd_anth = r$Gd_anth, REE_rough = r$REE_rough,
                       n_estimated = r$n_estimated, n_REE_measured = rowSums(meas[, REE, drop = FALSE]),
-                      basis = rep_len(b, nrow(df)), non_numeric = txt, stringsAsFactors = FALSE)
+                      sum_REE = unname(sum_ree), basis = rep_len(b, nrow(df)), non_numeric = txt, stringsAsFactors = FALSE)
     if (isTRUE(lambda)) {
       bl <- blambda(conc, b, anomalies = c(Gd = identical(cfg$gd, "ignore")))
       out$lx <- -bl$lambda1; out$ly <- -bl$lambda2
@@ -250,10 +255,64 @@ prepare_user_data <- function(df, mode = "concentrations", basis = "mass", cfg =
       msgs <- c(msgs, sprintf("%d sample(s) lack some of the elements in the HREE/MREE/LREE groups (group means use the rest).",
                               sum(out$n_estimated > 0, na.rm = TRUE)))
     }
+    left_out <- setdiff(ROUGH_ELEMENTS, rough_els)
+    if (length(left_out) && is.null(cfg$rough_els))
+      msgs <- c(msgs, sprintf("REE roughness without %s (missing in most samples), for your data and the reference data alike.",
+                              paste(left_out, collapse = ", ")))
     if (nrow(out) && !any(is.finite(out$REE_rough))) {
-      msgs <- c(msgs, "REE roughness could not be calculated (needs Pr, Nd, Sm, Gd, Tb, Dy, Ho, Er, Tm, Yb and Lu measured).")
+      msgs <- c(msgs, "REE roughness could not be calculated (too few of Pr, Nd, Sm, Gd, Tb, Dy, Ho, Er, Tm, Yb and Lu measured).")
     }
   }
   extra <- df[, setdiff(names(df), used), drop = FALSE]
-  list(data = out, messages = msgs, mapping = mapping, extra = extra, conc = conc, meas = meas)
+  list(data = out, messages = msgs, mapping = mapping, extra = extra, conc = conc, meas = meas,
+       rough_els = if (mode == "ratios") NULL else rough_els)
+}
+
+#' Combine several uploaded tables into one (e.g. sediment and water-column data in separate files).
+#' The mapped REE (and Y) columns of each file are renamed to the element symbols, so that the files
+#' line up; all other columns are kept (missing in the other files). Added columns: `file` (file name),
+#' `Sample ID` (the sample-ID column guessed in each file) and `basis` (unit basis per row: from a basis
+#' or unit column of the file, else from the units in its REE column names; NA if unknown, then the
+#' basis chosen in the app is used).
+#' @param dfs list of tables from read_user_file(); @param names file names
+#' @return one table (all columns as text) with the attributes "ree_mapping", "ree_candidates" and
+#'   "files" (data.frame: file, rows, n_REE, basis)
+combine_user_files <- function(dfs, names) {
+  names <- make.unique(basename(names), sep = " ")
+  els <- c(REE, "Y")
+  info <- data.frame(file = names, rows = 0L, n_REE = 0L, basis = NA_character_, stringsAsFactors = FALSE)
+  parts <- lapply(seq_along(dfs), function(i) {
+    df <- dfs[[i]]
+    m <- attr(df, "ree_mapping"); m <- m[!is.na(m) & m %in% names(df)]
+    keep <- df[rowSums(!is.na(df)) > 0, , drop = FALSE]
+    out <- keep
+    # columns named like an element symbol that are not the mapped column must not clash with it
+    clash <- setdiff(intersect(names(out), names(m)), m)
+    names(out)[names(out) %in% clash] <- paste0(names(out)[names(out) %in% clash], " (unused)")
+    names(out)[match(m, names(out))] <- names(m)
+    bcol <- find_basis_column(names(keep))
+    b <- if (!is.null(bcol)) classify_basis(keep[[bcol]]) else {
+      ub <- guess_basis_from_units(m[intersect(REE, names(m))])$basis
+      rep(if (isTRUE(ub %in% c("mass", "molar"))) ub else NA_character_, nrow(keep))
+    }
+    if (!is.null(bcol)) out[[bcol]] <- NULL
+    idg <- guess_id_column(names(keep))
+    sid <- if (!is.null(idg)) as.character(keep[[idg]]) else rep(NA_character_, nrow(keep))
+    info$rows[i] <<- nrow(keep); info$n_REE[i] <<- sum(names(m) %in% REE)
+    ub <- unique(stats::na.omit(b)); info$basis[i] <<- if (length(ub) == 1) ub else if (length(ub) > 1) "per row" else NA_character_
+    out <- out[, setdiff(names(out), c("file", "Sample ID", "basis")), drop = FALSE]
+    cbind(data.frame(file = rep(names[i], nrow(keep)), `Sample ID` = sid, basis = b,
+                     check.names = FALSE, stringsAsFactors = FALSE), out)
+  })
+  cols <- unique(unlist(lapply(parts, names)))
+  cols <- c(c("file", "Sample ID", "basis"), intersect(els, cols), setdiff(cols, c("file", "Sample ID", "basis", els)))
+  parts <- lapply(parts, function(p) { for (cn in setdiff(cols, names(p))) p[[cn]] <- NA_character_; p[, cols, drop = FALSE] })
+  res <- do.call(rbind, parts); rownames(res) <- NULL
+  if (all(is.na(res[["Sample ID"]]))) res[["Sample ID"]] <- NULL
+  present <- intersect(els, names(res))
+  mp <- setNames(rep(NA_character_, length(els)), els); mp[present] <- present
+  attr(res, "ree_mapping") <- mp
+  attr(res, "ree_candidates") <- setNames(lapply(els, function(e) if (e %in% present) e else character()), els)
+  attr(res, "files") <- info
+  res
 }

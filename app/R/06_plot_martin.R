@@ -4,10 +4,93 @@
 
 FIELD_COLOURS <- c(forams = "#7B2D8E", `pore water` = "#4C9A2A", seawater = "#2166AC")
 FIELD_NAMES   <- c(forams = "foraminifera", `pore water` = "pore water", seawater = "seawater")
-# Okabe-Ito colour-blind-safe palette for user groups
-USER_COLOURS <- c("#E69F00", "#D55E00", "#56B4E9", "#CC79A7", "#009E73", "#F0E442", "#0072B2", "#999999")
+# categorical accents for the user's groups (amber, teal, plum, red, lime, slate, deep blue, orange)
+USER_COLOURS <- c("#eaa31c", "#028c91", "#a1467e", "#bf2424", "#a2cc38", "#43546a", "#313695", "#f46d43")
 USER_SHAPES  <- c(21, 23, 24, 22, 25)
-FILL_COLOURS <- c("#440154", "#3B528B", "#21908C", "#5DC863", "#FDE725")   # viridis anchors
+# continuous scale (deep blue - light blue - pale yellow - orange - red; RdYlBu, reversed)
+FILL_COLOURS <- c("#313695", "#4575b4", "#74add1", "#abd9e9", "#fee090", "#fdae61", "#f46d43", "#d73027")
+HIGHLIGHT_COLOUR <- "#0b2a43"
+FIELD_LABELS <- c(forams = "Foraminifera", `pore water` = "Pore water", seawater = "Seawater")
+
+#' Colour of numeric values on the continuous scale (as drawn by scale_*_gradientn)
+#' @param range limits of the scale (data units); @param log log10 scale
+value_colours <- function(v, range = NULL, log = FALSE) {
+  tr <- if (isTRUE(log)) function(z) log10(pmax(z, .Machine$double.xmin)) else identity
+  r <- tr(if (is.null(range)) range(v, na.rm = TRUE) else range)
+  x <- if (diff(r) > 0) (tr(v) - r[1]) / diff(r) else rep(0.5, length(v))
+  out <- scales::gradient_n_pal(FILL_COLOURS)(pmin(pmax(x, 0), 1))
+  out[!is.finite(v)] <- "grey80"
+  out
+}
+
+.cont_scale <- function(aesthetics, name, log = FALSE, limits = NULL) {
+  args <- list(colours = FILL_COLOURS, na.value = "grey80", name = name, aesthetics = aesthetics, limits = limits)
+  if (isTRUE(log)) args$transform <- "log10"
+  do.call(ggplot2::scale_colour_gradientn, args)
+}
+
+#' Entries of the reference legend (shown as clickable chips in the app and drawn below exported figures)
+#' @param o list with fields, ref_points, field_types, authigenic, detrital, types_present
+#' @return data.frame(key, label, kind, colour, on)
+ref_legend_items <- function(o) {
+  tp <- o$types_present %||% names(FIELD_COLOURS)
+  shown <- o$field_types %||% names(FIELD_COLOURS)
+  out <- data.frame(key = paste0("field:", tp), label = unname(FIELD_LABELS[tp]),
+                    kind = if (isTRUE(o$fields)) "field" else "points", colour = unname(FIELD_COLOURS[tp]),
+                    on = tp %in% shown, stringsAsFactors = FALSE)
+  out <- out[isTRUE(o$fields) | isTRUE(o$ref_points) | rep(FALSE, nrow(out)), , drop = FALSE]
+  rbind(out, data.frame(key = c("auth", "detr"), label = c("Authigenic array", "Detrital array (GAC-MORB-CPS)"),
+                        kind = c("dashed", "detrital"), colour = c("black", "grey55"),
+                        on = c(isTRUE(o$authigenic), isTRUE(o$detrital)), stringsAsFactors = FALSE))
+}
+
+#' The reference legend as a one-row ggplot strip (for exported figures; only the entries that are on)
+plot_ref_legend <- function(items, base_size = 11) {
+  it <- items[items$on, , drop = FALSE]
+  if (!nrow(it)) return(NULL)
+  w <- 0.85 + nchar(it$label) * 0.092                      # width of each entry (swatch + text + gap)
+  x0 <- c(0, cumsum(w)[-nrow(it)]); sw <- 0.42
+  p <- ggplot2::ggplot() + ggplot2::coord_cartesian(xlim = c(-0.05, max(sum(w), 6)), ylim = c(0, 1), expand = FALSE)
+  for (i in seq_len(nrow(it))) {
+    k <- it$kind[i]; xa <- x0[i]
+    if (k %in% c("field", "detrital"))
+      p <- p + ggplot2::annotate("rect", xmin = xa, xmax = xa + sw, ymin = 0.25, ymax = 0.75,
+                                 fill = it$colour[i], alpha = if (k == "field") 0.22 else 0.30,
+                                 colour = if (k == "field") it$colour[i] else NA, linewidth = 0.5)
+    if (k == "points") p <- p + ggplot2::annotate("point", x = xa + sw / 2, y = 0.5, colour = it$colour[i], size = 2.2)
+    if (k == "detrital") p <- p + ggplot2::annotate("segment", x = xa, xend = xa + sw, y = 0.5, yend = 0.5, linewidth = 0.6)
+    if (k == "dashed") p <- p + ggplot2::annotate("segment", x = xa, xend = xa + sw, y = 0.5, yend = 0.5,
+                                                 linewidth = 1.1, linetype = "22")
+    p <- p + ggplot2::annotate("text", x = xa + sw + 0.08, y = 0.5, label = it$label[i], hjust = 0,
+                               size = base_size / ggplot2::.pt)
+  }
+  p + ggplot2::theme_void()
+}
+
+#' Write a figure, with the reference legend below it, as PDF or PNG
+#' @param legend NULL or a ggplot from plot_ref_legend()
+save_figure <- function(file, plot, legend = NULL, type = c("pdf", "png"), width = 9, height = 6.6, res = 300) {
+  type <- match.arg(type)
+  draw <- function() {
+    grid::grid.newpage()
+    if (is.null(legend)) { print(plot); return(invisible()) }
+    lay <- grid::grid.layout(2, 1, heights = grid::unit(c(1, 0.42), c("null", "inches")))
+    grid::pushViewport(grid::viewport(layout = lay))
+    print(plot, vp = grid::viewport(layout.pos.row = 1, layout.pos.col = 1))
+    print(legend, vp = grid::viewport(layout.pos.row = 2, layout.pos.col = 1))
+    grid::popViewport()
+  }
+  if (type == "pdf") {
+    grDevices::pdf(file, width = width, height = height + if (is.null(legend)) 0 else 0.42, useDingbats = FALSE)
+    on.exit(grDevices::dev.off())
+    draw()
+  } else {
+    # the PNG device that renderPlot() uses (works in webR, where png() may be unavailable)
+    shiny::plotPNG(draw, filename = file, width = width * res,
+                   height = (height + if (is.null(legend)) 0 else 0.42) * res, res = res)
+  }
+  invisible(file)
+}
 
 DEFAULT_XLIM <- c(0.3, 6.7)
 DEFAULT_YLIM <- c(0.55, 2.08)
@@ -19,6 +102,7 @@ load_reference <- function(path = "data/reference_data.csv") {
 #' Add ratio-space coordinates (x, y) and the other derived quantities to the reference data
 #' for a given configuration (normalisation, LREE definition, gap handling, Gd handling).
 reference_ratios <- function(ref, cfg = default_cfg()) {
+  if (is.null(cfg$rough_els)) cfg$rough_els <- ROUGH_ELEMENTS     # full roughness unless the user data need fewer
   r <- ree_ratios(ref[, REE], ref$basis, cfg)
   ref$x <- r$HREE_LREE
   ref$y <- r$MREE_MREEstar
@@ -91,13 +175,19 @@ plot_limits <- function(ref, arrays, user = NULL, space = "ratio", window = "aut
 #' @param arrays list(authigenic, detrital) from authigenic_array()/detrital_array()
 #' @param user NULL or data.frame(sample, group, x, y[, lx, ly, .fill])
 #' @param opts list: space ("ratio"/"lambda"), log, window, fields, ref_points, authigenic,
-#'   detrital, labels, coverage, adjust, point_size, alpha, user_fields, base_size,
-#'   group_levels (fixes colours/shapes when groups are hidden), fill_label (when `.fill` is used)
+#'   detrital, labels (end-member labels), coverage, adjust, point_size, alpha, user_fields, base_size,
+#'   group_levels (fixes colours/shapes when groups are hidden), fill_label (when `.fill` is used),
+#'   fill_log, fill_range, field_types (reference types shown), zoom (list(xlim, ylim), data units),
+#'   selected (row number(s) of the user data to highlight), profile (connect samples in the order of
+#'   `.prof`), profile_label, profile_by_group, profile_same (profile variable = fill variable), profile_log
 plot_martin <- function(ref, arrays, user = NULL, opts = list()) {
   o <- modifyList(list(space = "ratio", log = FALSE, window = "auto", fields = TRUE, ref_points = TRUE,
                        authigenic = TRUE, detrital = TRUE, labels = TRUE, coverage = 0.95, adjust = 1.0,
                        point_size = 3.2, alpha = 0.9, user_fields = FALSE, zoom_user = FALSE,
-                       base_size = 14, group_levels = NULL, fill_label = NULL, legend = TRUE), opts)
+                       base_size = 14, group_levels = NULL, fill_label = NULL, legend = TRUE,
+                       field_types = names(FIELD_COLOURS), zoom = NULL, selected = NULL, fill_log = FALSE,
+                       fill_range = NULL, profile = FALSE, profile_label = NULL, profile_by_group = TRUE,
+                       profile_same = FALSE, profile_log = FALSE, profile_lw = 1.1), opts)
   if (isTRUE(o$zoom_user) && identical(o$window, "auto")) o$window <- "user"   # old option name
   lam <- identical(o$space, "lambda")
   lg <- isTRUE(o$log) && !lam
@@ -109,7 +199,7 @@ plot_martin <- function(ref, arrays, user = NULL, opts = list()) {
   # --- reference fields and points -----------------------------------------
   ref_x <- ref[[uc[1]]]; ref_y <- ref[[uc[2]]]
   field_centre <- list()
-  for (tp in names(FIELD_COLOURS)) {
+  for (tp in intersect(names(FIELD_COLOURS), o$field_types %||% names(FIELD_COLOURS))) {
     sel <- ref$type == tp & is.finite(ref_x) & is.finite(ref_y)
     if (!any(sel)) next
     s <- data.frame(x = ref_x[sel], y = ref_y[sel])
@@ -151,31 +241,11 @@ plot_martin <- function(ref, arrays, user = NULL, opts = list()) {
                    cbind(first("GAC-MORB", "last")[, 1:2], label = "MORB"),
                    cbind(first("MORB-CPS", "last")[, 1:2], label = "CPS"))
       if (!lam) lab$x[lab$label == "MORB"] <- lab$x[lab$label == "MORB"] + if (lg) 0.045 else 0.25
+      # end-member labels only; array and field names are in the legend (app: chips; export: strip below)
       p <- p +
-        ggplot2::geom_label(data = lab, ggplot2::aes(x, y, label = label), fill = "grey80",
-                            size = o$base_size * 0.30, label.padding = grid::unit(0.15, "lines"),
+        ggplot2::geom_label(data = lab, ggplot2::aes(x, y, label = label), fill = "grey85",
+                            size = o$base_size * 0.28, label.padding = grid::unit(0.15, "lines"),
                             linewidth = 0.3)
-      if (!lam) {
-        p <- p + ggplot2::annotate("text", x = tr(3.3), y = tr(1.555), label = "detrital array",
-                                   angle = if (lg) 6 else 9, size = o$base_size * 0.40, hjust = 0.5)
-      } else {
-        p <- p + ggplot2::annotate("text", x = mean(range(dp$x)), y = max(dp$y) + 0.03 * diff(range(dp$y)),
-                                   label = "detrital array", size = o$base_size * 0.40, vjust = 0)
-      }
-    }
-  }
-  if (o$labels && o$fields) {
-    if (lam) {
-      fl <- do.call(rbind, lapply(names(field_centre), function(tp)
-        data.frame(x = field_centre[[tp]][1], y = field_centre[[tp]][2], label = FIELD_NAMES[[tp]], tp = tp)))
-      if (!is.null(fl)) p <- p + ggplot2::annotate("text", x = fl$x, y = fl$y, label = fl$label,
-                                                   colour = unname(FIELD_COLOURS[fl$tp]),
-                                                   size = o$base_size * 0.38, fontface = "bold")
-    } else {
-      p <- p + ggplot2::annotate("text", x = tr(c(3.6, 2.9, 5.7)), y = tr(c(1.30, 1.74, 0.86)),
-                                 label = c("foraminifera", "pore\nwater", "seawater"),
-                                 colour = unname(FIELD_COLOURS[c("forams", "pore water", "seawater")]),
-                                 size = o$base_size * 0.38, lineheight = 0.85)
     }
   }
 
@@ -184,10 +254,27 @@ plot_martin <- function(ref, arrays, user = NULL, opts = list()) {
     u <- user[is.finite(user[[uc[1]]]) & is.finite(user[[uc[2]]]), , drop = FALSE]
     u$X <- tr(u[[uc[1]]]); u$Y <- tr(u[[uc[2]]])
     lv <- if (is.null(o$group_levels)) unique(user$group) else o$group_levels
-    u$group <- factor(u$group, levels = lv)
+    lv <- union(lv, unique(u$group))
     ng <- length(lv)
     cols <- setNames(rep_len(USER_COLOURS, ng), lv)
     shps <- setNames(rep_len(USER_SHAPES, ng), lv)
+    fill_num <- ".fill" %in% names(u) && any(is.finite(u$.fill))
+    flog <- isTRUE(o$fill_log) && fill_num && all(u$.fill[is.finite(u$.fill)] > 0)
+    # a numeric fill that is constant within each group (e.g. the group column itself, used as categories):
+    # one legend, the group symbols filled with the colour of their value
+    merged <- FALSE
+    if (fill_num && length(unique(u$group)) >= 2) {
+      per <- vapply(split(u$.fill, as.character(u$group)), function(v) {
+        v <- unique(v[is.finite(v)]); if (length(v) == 1) v else NA_real_ }, numeric(1))
+      if (all(is.finite(per))) {
+        merged <- TRUE
+        lvm <- names(sort(per))
+        cols <- setNames(value_colours(per[lvm], o$fill_range, flog), lvm)
+        lv <- lvm
+      }
+    }
+    u$group <- factor(u$group, levels = lv)
+    leg_name <- if (merged && !is.null(o$fill_label)) o$fill_label else NULL
     if (o$user_fields) {
       for (g in levels(droplevels(u$group))) {
         sg <- u[u$group == g, ]
@@ -202,21 +289,36 @@ plot_martin <- function(ref, arrays, user = NULL, opts = list()) {
         }
       }
     }
-    if (".fill" %in% names(u) && any(is.finite(u$.fill))) {
+    # profiles (e.g. depth transects): samples connected in the order of a variable, line coloured by it
+    prof_on <- isTRUE(o$profile) && ".prof" %in% names(u) && sum(is.finite(u$.prof)) >= 2
+    shared <- prof_on && fill_num && !merged && isTRUE(o$profile_same)
+    if (prof_on) {
+      pd <- u[is.finite(u$.prof), , drop = FALSE]
+      pd$.pg <- if (isTRUE(o$profile_by_group)) as.character(pd$group) else "all"
+      pd <- pd[order(pd$.pg, pd$.prof), , drop = FALSE]
+      plog <- isTRUE(o$profile_log) && all(pd$.prof > 0)
+      p <- p + ggplot2::geom_path(data = pd, ggplot2::aes(X, Y, group = .pg, colour = .prof),
+                                  linewidth = o$profile_lw %||% 1.1, lineend = "round", linejoin = "round")
+      if (!shared) p <- p + .cont_scale("colour", o$profile_label %||% "order", plog) +
+        ggplot2::guides(colour = ggplot2::guide_colourbar(order = 3))
+    }
+    if (fill_num && !merged) {
       p <- p +
         ggplot2::geom_point(data = u, ggplot2::aes(X, Y, fill = .fill, shape = group),
                             colour = "black", size = o$point_size, alpha = o$alpha, stroke = 0.7) +
-        ggplot2::scale_fill_gradientn(colours = FILL_COLOURS, na.value = "grey80",
-                                      name = if (is.null(o$fill_label)) "value" else o$fill_label) +
+        .cont_scale(if (shared) c("colour", "fill") else "fill", if (is.null(o$fill_label)) "value" else o$fill_label,
+                    flog, limits = if (shared) range(c(u$.fill, u$.prof), na.rm = TRUE) else NULL) +
         ggplot2::scale_shape_manual(values = shps, name = NULL, drop = TRUE) +
-        ggplot2::guides(shape = ggplot2::guide_legend(override.aes = list(fill = "grey75")),
+        ggplot2::guides(shape = ggplot2::guide_legend(override.aes = list(fill = "grey75"), order = 1),
                         fill = ggplot2::guide_colourbar(order = 2))
+      if (shared) p <- p + ggplot2::guides(colour = "none")
     } else {
       p <- p +
         ggplot2::geom_point(data = u, ggplot2::aes(X, Y, fill = group, shape = group),
                             colour = "black", size = o$point_size, alpha = o$alpha, stroke = 0.7) +
-        ggplot2::scale_fill_manual(values = cols, name = NULL, drop = TRUE) +
-        ggplot2::scale_shape_manual(values = shps, name = NULL, drop = TRUE)
+        ggplot2::scale_fill_manual(values = cols, name = leg_name, drop = TRUE) +
+        ggplot2::scale_shape_manual(values = shps, name = leg_name, drop = TRUE) +
+        ggplot2::guides(fill = ggplot2::guide_legend(order = 1), shape = ggplot2::guide_legend(order = 1))
     }
   }
 
@@ -228,6 +330,8 @@ plot_martin <- function(ref, arrays, user = NULL, opts = list()) {
   }
   lims <- plot_limits(ref, arrays, user, o$space, o$window,
                       ext = if (o$fields && length(ext$x)) ext else NULL, log = lg)
+  full_lims <- lims
+  if (!is.null(o$zoom)) lims <- o$zoom                # rectangle zoom (data units)
   xl <- tr(lims$xlim); yl <- tr(lims$ylim)
   p <- p +
     ggplot2::coord_cartesian(xlim = xl, ylim = yl, expand = FALSE) +
@@ -251,5 +355,37 @@ plot_martin <- function(ref, arrays, user = NULL, opts = list()) {
     p <- p + ggplot2::scale_x_continuous(breaks = function(l) pretty(l, 7))
   }
   attr(p, "limits") <- lims            # (data units) lets the app count samples that lie off-scale
+  attr(p, "full_limits") <- full_lims
+  if (!is.null(o$selected)) p <- martin_view(p, user, list(selected = o$selected, space = o$space, log = lg, point_size = o$point_size, base_size = o$base_size))
+  p
+}
+
+#' Add the view to a finished cross-plot: zoom (list(xlim, ylim), data units) and the highlighted sample
+#' (ring and name). Kept apart from plot_martin() so that the app does not recompute the fields on a click.
+#' @param o list: space, log, zoom, selected (row number), point_size, base_size
+martin_view <- function(p, user, o) {
+  lims <- attr(p, "limits"); full <- attr(p, "full_limits")
+  lam <- identical(o$space, "lambda"); lg <- isTRUE(o$log) && !lam
+  tr <- if (lg) log10 else identity; uc <- .space_cols(o$space)
+  if (!is.null(o$zoom)) {
+    lims <- o$zoom
+    p <- suppressMessages(p + ggplot2::coord_cartesian(xlim = tr(lims$xlim), ylim = tr(lims$ylim), expand = FALSE))
+  }
+  if (!is.null(o$selected) && !is.null(user) && "row" %in% names(user)) {
+    sl <- user[user$row %in% o$selected & is.finite(user[[uc[1]]]) & is.finite(user[[uc[2]]]), , drop = FALSE]
+    if (nrow(sl)) {
+      sl$X <- tr(sl[[uc[1]]]); sl$Y <- tr(sl[[uc[2]]])
+      ps <- o$point_size %||% 3.2; bs <- o$base_size %||% 14
+      p <- p +
+        ggplot2::geom_point(data = sl, ggplot2::aes(X, Y), shape = 21, fill = NA, colour = "white",
+                            size = ps + 3.2, stroke = 2.6, inherit.aes = FALSE) +
+        ggplot2::geom_point(data = sl, ggplot2::aes(X, Y), shape = 21, fill = NA, colour = HIGHLIGHT_COLOUR,
+                            size = ps + 3.2, stroke = 1.4, inherit.aes = FALSE) +
+        ggplot2::geom_label(data = sl, ggplot2::aes(X, Y, label = sample), vjust = -1.1, size = bs * 0.25,
+                            fill = "white", alpha = 0.9, label.padding = grid::unit(0.12, "lines"), linewidth = 0.25,
+                            inherit.aes = FALSE)
+    }
+  }
+  attr(p, "limits") <- lims; attr(p, "full_limits") <- full
   p
 }

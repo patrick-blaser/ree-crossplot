@@ -41,7 +41,8 @@ roughness_summary <- function(ref, user, limit = NA) {
 #'   group_levels (fixes the colours), legend, base_size, adjust
 plot_roughness <- function(ref, user, opts = list()) {
   o <- utils::modifyList(list(log = TRUE, limit = NA_real_, limit_on = FALSE, label = "REE roughness",
-                              group_levels = NULL, legend = TRUE, base_size = 14, adjust = 1), opts)
+                              group_levels = NULL, legend = TRUE, base_size = 14, adjust = 1,
+                              selected_value = NA_real_, selected_label = NULL), opts)
   tr <- if (o$log) log10 else identity
   ok <- function(v) is.finite(v) & (!o$log | v > 0)
   # density curves are computed here (not by geom_density) so that they run out smoothly beyond the data range
@@ -82,6 +83,12 @@ plot_roughness <- function(ref, user, opts = list()) {
       ggplot2::annotate("text", x = tr(o$limit), y = Inf, vjust = 1.4, hjust = -0.1, size = 3.6,
                         label = if (o$limit_on) "limit" else "limit (filter off)")
   }
+  sv <- o$selected_value
+  if (length(sv) == 1 && is.finite(sv) && (!o$log || sv > 0)) {
+    p <- p + ggplot2::geom_vline(xintercept = tr(sv), colour = HIGHLIGHT_COLOUR, linewidth = 1.1) +
+      ggplot2::annotate("label", x = tr(sv), y = Inf, vjust = 2.6, hjust = 0.5, size = 3.4, fill = "white",
+                        label = o$selected_label %||% "selected", colour = HIGHLIGHT_COLOUR)
+  }
   brk <- c(1e-4, 3e-4, 1e-3, 3e-3, 0.01, 0.03, 0.1, 0.3, 1, 3, 10)
   p <- p + ggplot2::scale_colour_manual(values = cols, name = NULL, breaks = names(cols))
   if (o$log) {
@@ -91,6 +98,7 @@ plot_roughness <- function(ref, user, opts = list()) {
   p <- p + ggplot2::labs(x = paste0(o$label, if (o$log) " (log scale)" else ""), y = "Density") +
     ggplot2::theme_classic(base_size = o$base_size) +
     ggplot2::theme(panel.border = ggplot2::element_rect(colour = "black", fill = NA, linewidth = 1),
-                   axis.line = ggplot2::element_blank(), legend.position = if (isTRUE(o$legend)) "right" else "none")
+                   axis.line = ggplot2::element_blank(), legend.position = if (isTRUE(o$legend)) "right" else "none",
+                   legend.text = ggplot2::element_text(size = ggplot2::rel(0.72)), legend.key.height = grid::unit(0.9, "lines"))
   p
 }

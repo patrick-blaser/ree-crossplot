@@ -538,10 +538,48 @@ read_ree_table <- function(path, name = basename(path), sheet = NULL) {
     stop("Unknown `gd_method`: ", method))
 }
 
-.ree_roughness <- function(n) {
-  d <- function(a, b, c) (n[, a] * 2 / (n[, b] + n[, c]) - 1)^2
-  unname(sqrt(d("Nd", "Pr", "Sm") + d("Tb", "Gd", "Dy") + d("Dy", "Tb", "Ho") + d("Ho", "Dy", "Er") +
-              d("Er", "Ho", "Tm") + d("Tm", "Er", "Yb") + d("Yb", "Tm", "Lu")))
+# roughness chain (La, Ce and Eu carry anomalies and are left out); see REE_ratios(), `rough_els`
+.ROUGH_SEGMENTS <- list(c("Pr", "Nd", "Sm"), c("Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu"))
+.ROUGH_ELEMENTS <- unlist(.ROUGH_SEGMENTS)
+.ROUGH_Z <- c(Pr = 59, Nd = 60, Sm = 62, Gd = 64, Tb = 65, Dy = 66, Ho = 67, Er = 68, Tm = 69, Yb = 70, Lu = 71)
+
+# missing chain elements filled log-linearly (in atomic number) from the nearest measured neighbours
+.ree_rough_fill <- function(n) {
+  for (seg in .ROUGH_SEGMENTS) {
+    z <- .ROUGH_Z[seg]
+    for (i in seq_len(nrow(n))) {
+      v <- n[i, seg]; ok <- is.finite(v) & v > 0
+      if (all(ok) || sum(ok) < 2) next
+      lz <- z[ok]; lv <- log(v[ok])
+      for (k in which(!ok)) {
+        left <- which(lz < z[k]); right <- which(lz > z[k])
+        pr <- if (length(left) && length(right)) c(max(left), min(right)) else
+          if (length(left) >= 2) utils::tail(left, 2) else if (length(right) >= 2) right[1:2] else NULL
+        if (is.null(pr)) next
+        w <- (z[k] - lz[pr[1]]) / (lz[pr[2]] - lz[pr[1]])
+        n[i, seg[k]] <- exp(lv[pr[1]] + w * (lv[pr[2]] - lv[pr[1]]))
+      }
+    }
+  }
+  n
+}
+
+.ree_roughness <- function(n, els = .ROUGH_ELEMENTS, gap = "skip") {
+  els <- intersect(.ROUGH_ELEMENTS, els)
+  if (identical(gap, "interpolate")) n <- .ree_rough_fill(n)
+  s <- rep(0, nrow(n)); k <- 0L
+  for (seg in .ROUGH_SEGMENTS) {
+    pos <- match(intersect(seg, els), seg)
+    if (length(pos) < 3) next
+    for (j in 2:(length(pos) - 1)) {
+      a <- seg[pos[j - 1]]; c0 <- seg[pos[j]]; b <- seg[pos[j + 1]]
+      w <- (pos[j] - pos[j - 1]) / (pos[j + 1] - pos[j - 1])
+      s <- s + (n[, c0] / (n[, a] + w * (n[, b] - n[, a])) - 1)^2
+      k <- k + 1L
+    }
+  }
+  if (k == 0L) return(rep(NA_real_, nrow(n)))
+  unname(sqrt(s * 7 / k))
 }
 
 .ree_check_columns <- function(present, lree, gap, gd, gd_method) {
@@ -727,6 +765,12 @@ REE_read <- function(path, sheet = NULL) {
 #' @param gd_baseline natural Gd/Gd* (1 = none); anthropogenic Gd = Gd * max(0, 1 - baseline / (Gd/Gd*)).
 #' @param rough_max optional REE roughness limit (the app uses 0.3); rougher samples are flagged
 #'   in `screen`. Samples without a roughness value are not flagged.
+#' @param rough_els elements of the roughness chain Pr-Nd-Sm, Gd-Tb-Dy-Ho-Er-Tm-Yb-Lu to use. NULL
+#'   (default, as in the app): those measured in at least half of the samples. Left-out elements are
+#'   skipped (the next element is compared with its nearest remaining neighbours) and the sum is scaled
+#'   by 7 / number of terms. Use the same set for data you want to compare.
+#' @param rough_gap "skip" (patterns lacking one of the elements get NA) or "interpolate" (missing
+#'   chain elements are first filled log-linearly from their neighbours).
 #' @param min_ree optional minimum number of measured REE (of 14); fewer -> flagged in `screen`.
 #' @param req_ree optional REE that must be measured, e.g. c("Ce", "Pr").
 #' @param cols optional named vector mapping element symbols to column names, e.g.
@@ -734,7 +778,8 @@ REE_read <- function(path, sheet = NULL) {
 #' @param append return the input columns together with the results (default) or the results only.
 #' @param settings add columns stating the calculation settings (as in the app's results table).
 #' @return data.frame, one row per input row: row, HREE_LREE, MREE_MREEstar, Ce_Cestar, La_Lastar,
-#'   Eu_Eustar, Gd_Gdstar, Gd_anth (input units), REE_rough, n_estimated, n_REE_measured, basis,
+#'   Eu_Eustar, Gd_Gdstar, Gd_anth (input units), REE_rough, n_estimated, n_REE_measured, sum_REE (sum of
+#'   the measured REE, input units), basis,
 #'   screen ("ok", "excluded (too few REE)", "excluded (roughness)", "not computable (missing values)").
 #'   All anomalies are computed from the normalised pattern; Gd_Gdstar always uses measured Gd.
 #' @examples
@@ -744,9 +789,9 @@ REE_ratios <- function(data, basis = NULL, norm = "PAAS_Pourmand2012", norm_cust
                        lree = c("LaPrNd", "PrNdSm"), gap = c("interpolate", "groupmean", "none"),
                        ce_form = c("geoPrNd", "arithLaPr", "geoLaPr"), gd = c("measured", "ignore"),
                        gd_method = c("BD1996", "BDgeo", "SmNd", "TbDy", "BLambdaR"), gd_baseline = 1,
-                       rough_max = NULL, min_ree = 0, req_ree = NULL, cols = NULL,
-                       append = TRUE, settings = FALSE) {
-  lree <- match.arg(lree); gap <- match.arg(gap); ce_form <- match.arg(ce_form)
+                       rough_max = NULL, rough_els = NULL, rough_gap = c("skip", "interpolate"),
+                       min_ree = 0, req_ree = NULL, cols = NULL, append = TRUE, settings = FALSE) {
+  lree <- match.arg(lree); gap <- match.arg(gap); ce_form <- match.arg(ce_form); rough_gap <- match.arg(rough_gap)
   gd <- match.arg(gd); gd_method <- match.arg(gd_method)
   data <- as.data.frame(data, stringsAsFactors = FALSE, check.names = FALSE)
   pr <- .ree_prepare(data, cols)
@@ -769,9 +814,13 @@ REE_ratios <- function(data, basis = NULL, norm = "PAAS_Pourmand2012", norm_cust
   } else .ree_gd_star(n, gd_method)
   anom <- unname(n[, "Gd"] / gs)
   gd_anth <- ifelse(is.finite(anom), conc$Gd * pmax(0, 1 - base / anom), NA_real_)
+  if (is.null(rough_els)) {
+    fr <- colMeans(is.finite(n[, .ROUGH_ELEMENTS, drop = FALSE]))
+    rough_els <- .ROUGH_ELEMENTS[fr >= 0.5]
+  }
   if (identical(gd, "ignore")) n[, "Gd"] <- gs * base
 
-  rough <- .ree_roughness(n)
+  rough <- .ree_roughness(n, rough_els, rough_gap)
   filled <- matrix(FALSE, nr, ncol(n), dimnames = dimnames(n))
   if (identical(gap, "interpolate")) { f <- .ree_fill(n); n <- f$n; filled <- f$filled }
 
@@ -798,7 +847,9 @@ REE_ratios <- function(data, basis = NULL, norm = "PAAS_Pourmand2012", norm_cust
     REE_rough = rough,
     n_estimated = as.integer(n_est),
     n_REE_measured = as.integer(rowSums(pr$meas[, .REE, drop = FALSE])),
+    sum_REE = { sr <- rowSums(ifelse(pr$meas[, .REE, drop = FALSE], as.matrix(conc[, .REE]), 0)); sr[rowSums(pr$meas[, .REE, drop = FALSE]) == 0] <- NA_real_; unname(sr) },
     basis = b, stringsAsFactors = FALSE)
+  attr(out, "rough_els") <- rough_els
   if (any(nzchar(pr$non_numeric))) out$non_numeric <- pr$non_numeric
   out$screen <- .ree_screen(out$HREE_LREE, out$MREE_MREEstar, out$REE_rough, pr$meas,
                             rough_max, min_ree, req_ree)

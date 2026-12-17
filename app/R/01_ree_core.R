@@ -104,9 +104,13 @@ ratio_cols <- c("HREE_LREE", "MREE_MREEstar", "Ce_Ceanom", "Eu_Euanom")
 #' @field gd_baseline natural Gd/Gd* that is divided out (1 = none)
 #' @field ce_form definition of Ce/Ce*: "geoPrNd" (Ce Nd / Pr^2, Barrat and Bayon 2024; default),
 #'   "arithLaPr" (2 Ce / (La + Pr), as in Martin et al. 2010 / Blaser et al. 2020) or "geoLaPr" (Ce / sqrt(La Pr))
+#' @field rough_els elements used for the REE roughness (NULL = those of Pr, Nd, Sm, Gd ... Lu that are
+#'   measured in at least half of the samples, see rough_elements_auto())
+#' @field rough_gap "skip" (patterns lacking one of these elements get no roughness) or "interpolate"
 default_cfg <- function(...) {
   modifyList(list(norm = DEFAULT_NORM, norm_custom = NULL, lree = "LaPrNd", gap = "interpolate",
-                  gd = "measured", gd_method = "BD1996", gd_baseline = 1, ce_form = "geoPrNd"), list(...))
+                  gd = "measured", gd_method = "BD1996", gd_baseline = 1, ce_form = "geoPrNd",
+                  rough_els = NULL, rough_gap = "skip"), list(...))
 }
 
 #' Normalising vector (ppm, mass basis) for a configuration
@@ -200,13 +204,68 @@ gd_star <- function(n, method = "BD1996") {
     stop("Unknown Gd method: ", method))
 }
 
-#' REE roughness: scatter of the Nd-Lu pattern around locally smooth neighbours (normalised
-#' values; measured elements only, so interpolated gaps cannot make a pattern look smooth).
-#' NA unless Pr, Nd, Sm, Gd, Tb, Dy, Ho, Er, Tm, Yb and Lu are all available.
-ree_roughness <- function(n) {
-  d <- function(a, b, c) (n[, a] * 2 / (n[, b] + n[, c]) - 1)^2
-  unname(sqrt(d("Nd", "Pr", "Sm") + d("Tb", "Gd", "Dy") + d("Dy", "Tb", "Ho") + d("Ho", "Dy", "Er") +
-              d("Er", "Ho", "Tm") + d("Tm", "Er", "Yb") + d("Yb", "Tm", "Lu")))
+# elements of the roughness chain: two segments, because La, Ce and Eu carry anomalies
+ROUGH_SEGMENTS <- list(c("Pr", "Nd", "Sm"), c("Gd", "Tb", "Dy", "Ho", "Er", "Tm", "Yb", "Lu"))
+ROUGH_ELEMENTS <- unlist(ROUGH_SEGMENTS)
+ROUGH_N_FULL <- 7L      # number of terms of the full definition (Nd, Tb, Dy, Ho, Er, Tm, Yb)
+
+#' Elements of the roughness chain that are measured in at least half of the samples (the others are
+#' left out of the roughness for all samples, so that the values stay comparable)
+#' @param meas logical matrix of measured values with REE columns
+rough_elements_auto <- function(meas) {
+  if (is.null(meas) || !nrow(meas)) return(ROUGH_ELEMENTS)
+  frac <- colMeans(meas[, ROUGH_ELEMENTS, drop = FALSE])
+  ROUGH_ELEMENTS[frac >= 0.5]
+}
+
+#' Fill missing roughness elements of each pattern log-linearly (in atomic number) from the nearest
+#' measured chain elements on both sides; at the ends of a segment the two nearest elements on one side
+#' are extrapolated. Used only by the "interpolate" option of the roughness.
+.rough_fill <- function(n) {
+  for (seg in ROUGH_SEGMENTS) {
+    z <- REE_Z[seg]
+    for (i in seq_len(nrow(n))) {
+      v <- n[i, seg]; ok <- is.finite(v) & v > 0
+      if (all(ok) || sum(ok) < 2) next
+      lz <- z[ok]; lv <- log(v[ok])
+      for (k in which(!ok)) {
+        left <- which(lz < z[k]); right <- which(lz > z[k])
+        pr <- if (length(left) && length(right)) c(max(left), min(right)) else
+          if (length(left) >= 2) utils::tail(left, 2) else if (length(right) >= 2) right[1:2] else NULL
+        if (is.null(pr)) next
+        w <- (z[k] - lz[pr[1]]) / (lz[pr[2]] - lz[pr[1]])
+        n[i, seg[k]] <- exp(lv[pr[1]] + w * (lv[pr[2]] - lv[pr[1]]))
+      }
+    }
+  }
+  n
+}
+
+#' REE roughness: scatter of the Nd-Lu pattern around locally smooth neighbours (normalised values).
+#' Each inner element of the chains Pr-Nd-Sm and Gd-Tb-Dy-Ho-Er-Tm-Yb-Lu is compared with the linear
+#' interpolation of its two neighbours: sqrt(sum((n / n_interp - 1)^2)).
+#' @param els elements of the chain to use (default all 11). Left-out elements are skipped: the
+#'   neighbours of the next element are then the nearest elements in the chain, and the sum is scaled by
+#'   7 / (number of terms) so that the values stay on the scale of the full definition.
+#' @param gap "skip": missing values give NA (measured elements only, so interpolated gaps cannot make a
+#'   pattern look smooth); "interpolate": missing chain elements of a pattern are first filled
+#'   log-linearly from their neighbours (such elements add almost nothing to the roughness).
+ree_roughness <- function(n, els = ROUGH_ELEMENTS, gap = "skip") {
+  els <- intersect(ROUGH_ELEMENTS, els %||% ROUGH_ELEMENTS)
+  if (identical(gap, "interpolate")) n <- .rough_fill(n)
+  s <- rep(0, nrow(n)); k <- 0L
+  for (seg in ROUGH_SEGMENTS) {
+    pos <- match(intersect(seg, els), seg)          # position in the full chain (equal steps)
+    if (length(pos) < 3) next
+    for (j in 2:(length(pos) - 1)) {
+      a <- seg[pos[j - 1]]; c0 <- seg[pos[j]]; b <- seg[pos[j + 1]]
+      w <- (pos[j] - pos[j - 1]) / (pos[j + 1] - pos[j - 1])
+      s <- s + (n[, c0] / (n[, a] + w * (n[, b] - n[, a])) - 1)^2
+      k <- k + 1L
+    }
+  }
+  if (k == 0L) return(rep(NA_real_, nrow(n)))
+  unname(sqrt(s * ROUGH_N_FULL / k))
 }
 
 #' Ratios from a matrix of normalised REE
@@ -255,8 +314,10 @@ ree_ratios <- function(conc, basis = "mass", cfg = default_cfg(), lambda_gd_anom
   gd_conc <- as.numeric(as.matrix(conc[, "Gd", drop = FALSE]))
   base <- if (is.null(cfg$gd_baseline) || !is.finite(cfg$gd_baseline)) 1 else cfg$gd_baseline
   gd_anth <- ifelse(is.finite(anom), gd_conc * pmax(0, 1 - base / anom), NA_real_)
+  # roughness elements: those measured in most samples, unless set (the reference data take the set of the user data)
+  r_els <- cfg$rough_els %||% rough_elements_auto(is.finite(n))
   if (identical(cfg$gd, "ignore")) n[, "Gd"] <- gs * base       # NA stays NA (missing)
-  rough <- ree_roughness(n)
+  rough <- ree_roughness(n, r_els, cfg$rough_gap %||% "skip")
   filled <- matrix(FALSE, nr, ncol(n), dimnames = dimnames(n))
   if (identical(cfg$gap, "interpolate")) {
     f <- ree_fill(n); n <- f$n; filled <- f$filled
@@ -269,6 +330,7 @@ ree_ratios <- function(conc, basis = "mass", cfg = default_cfg(), lambda_gd_anom
   out$Gd_Gdstar <- anom
   out$Gd_anth <- unname(gd_anth)
   out$REE_rough <- rough
+  attr(out, "rough_els") <- r_els
   out
 }
 

@@ -17,9 +17,13 @@ base_inputs <- function(...) {
     coverage = 0.95, adjust = 1, pt_size = 3.2, user_fields = FALSE, ce_form = "geoPrNd", show_legend = TRUE, min_ree = 0, req_ree = NULL,
     id_extra = NULL, spec_x = "element", spec_norm2 = "(none)", spec_color = "group", spec_y = TRUE, spec_log = TRUE,
     spec_connect = TRUE, spec_points = TRUE, spec_legend = TRUE, spec_lw = 0.5,
-    rough_log = TRUE, rough_ref = TRUE, rough_legend = TRUE), list(...))
+    rough_log = TRUE, rough_ref = TRUE, rough_legend = TRUE, rough_gap = "skip", fill_log = FALSE,
+    field_types = names(FIELD_COLOURS), prof_on = FALSE, prof_var = NULL, prof_by_group = TRUE, prof_log = FALSE,
+    prof_lw = 1.1, spec_col_log = FALSE), list(...))
 }
 set_all <- function(session, ...) do.call(session$setInputs, base_inputs(...))
+# run a download writer of the server (called inside testServer, where `writers` is visible)
+wr <- function(key, ext) { f <- tempfile(fileext = ext); get("writers", envir = parent.frame())[[key]](f); f }
 
 # 1. example data
 testServer(app_path, {
@@ -35,17 +39,17 @@ testServer(app_path, {
         all(c("row", "sample", "group", "HREE/LREE", "MREE/MREE*", "Ce/Ce*", "Gd/Gd*", "REE_roughness", "plot_status", "normalisation", "LREE_definition", "gap_method", "Gd_handling", "Ce_anomaly", "La/La*") %in% names(tb)) &&
         identical(tb$row, 1:26))
   check("figure object builds", inherits(fig(), "ggplot"))
-  f <- output$dl_csv
+  f <- wr("csv", ".csv")
   check("results CSV download works", file.exists(f) && nrow(read.csv(f)) == 26)
-  f <- output$dl_pdf
+  f <- wr("pdf", ".pdf")
   check("PDF download works", file.exists(f) && file.size(f) > 5000)
-  af <- read.csv(output$dl_arr, check.names = FALSE)
+  af <- read.csv(wr("arr", ".csv"), check.names = FALSE)
   check("arrays & fields CSV holds arrays, detrital polygon and all three density fields, with the settings",
         all(c("authigenic_array", "detrital_curve", "detrital_polygon", "density_field") %in% af$layer) &&
         setequal(unique(af$subset[af$layer == "density_field"]), c("foraminifera", "pore water", "seawater")) &&
         all(af$normalisation == "PAAS - Pourmand et al. (2012)") && all(af$LREE_definition == "La-Pr-Nd"))
   set_all(session, use_example = TRUE, id_col = "sample", group_col = "group", norm = "EUS_Bau2018", lree = "PrNdSm")
-  af2 <- read.csv(output$dl_arr, check.names = FALSE)
+  af2 <- read.csv(wr("arr", ".csv"), check.names = FALSE)
   check("arrays & fields respond to normalisation and LREE definition",
         all(af2$normalisation == "EUS (European Shale) - Bau et al. (2018)") && all(af2$LREE_definition == "Pr-Nd-Sm") &&
         !isTRUE(all.equal(af$`HREE/LREE`, af2$`HREE/LREE`)) &&
@@ -102,7 +106,7 @@ testServer(app_path, {
   ex <- prepped()$extra
   check("numeric column Age is available for symbol fill and reaches the plot",
         "Age" %in% names(ex) && identical(fill_values()$label, "Age") && ".fill" %in% names(user_plot()) && inherits(fig(), "ggplot"))
-  set_all(session, file = fileinp, id_col = "ID", group_col = "Group", fill_var = "rough")
+  set_all(session, file = fileinp, id_col = "ID", group_col = "Group", fill_var = "c:rough")
   check("roughness can be used as the symbol fill", identical(fill_values()$label, "REE roughness") && inherits(fig(), "ggplot"))
   set_all(session, file = fileinp, id_col = "ID", group_col = "Group", log_axes = TRUE, window = "arrays")
   check("log10 axes and array-range window build", inherits(fig(), "ggplot"))
@@ -138,7 +142,7 @@ testServer(app_path, {
   ud <- user_data()
   check("lambda: the sparse pattern gets no lambda, the complete ones do",
         is.finite(ud$lx[1]) && is.na(ud$lx[3]) && identical(plot_status()[3], "excluded (too few REE)"))
-  af <- read.csv(output$dl_arr, check.names = FALSE)
+  af <- read.csv(wr("arr", ".csv"), check.names = FALSE)
   check("lambda fields/arrays are exported as positive lambda values",
         all(c("lambda1", "lambda2") %in% names(af)) && all(af$lambda1[af$layer == "authigenic_array"] > 0))
   # spectra
@@ -147,9 +151,9 @@ testServer(app_path, {
   w <- spec_wide()
   check("normalised REE are offered for download (with Y and secondary normalisation)",
         all(c("norm_Y", "norm_La", "norm2_Dy") %in% names(w)) && abs(w$norm_La[1] - 1) < 1e-9 && all(abs(w$norm2_Dy - 1) < 1e-9) &&
-        nrow(read.csv(output$dl_spec_csv)) == 3)
+        nrow(read.csv(wr("spec_csv", ".csv"))) == 3)
   set_all(session, file = fileinp2, id_col = "ID", group_col = "Group", spec_x = "radius", spec_log = FALSE, spec_y = FALSE, spec_legend = FALSE)
-  check("spectra: radius axis without Y and legend", inherits(spec_fig(), "ggplot") && file.exists(output$dl_spec_pdf))
+  check("spectra: radius axis without Y and legend", inherits(spec_fig(), "ggplot") && file.exists(wr("spec_pdf", ".pdf")))
   session$setInputs(groups_shown = "A")
   check("spectra follow the group visibility", all(spec_long()$group == "A"))
 })
@@ -244,13 +248,135 @@ testServer(app_path, {
   check("numeric group column: continuous scale offered and on (10 values), no groups",
         grepl("is numeric", html(output$group_cont_ui)) && group_cont() && length(unique(user_data()$group)) == 1)
   check("numeric group column: Symbol fill and Colour by were switched to it (request sent and consumed)",
-        is.null(fill_pending()) && "x:DOE [day]" %in% colour_choices())
+        is.null(fill_pending()) && "x:DOE [day]" %in% choice_values(colour_choices()))
   fv <- colour_values("x:DOE [day]")
   check("numeric group column: fill values are the numbers", is.numeric(fv$v) && max(fv$v, na.rm = TRUE) == 31)
   session$setInputs(group_cont = FALSE)
   check("numeric group column: can be used as categories instead", length(unique(user_data()$group)) == 10)
   session$setInputs(group_col = "Event")
   check("text group column: no continuous option", is.null(group_numeric()) && length(unique(user_data()$group)) == 2)
+})
+
+# ---- version 1.5: downloads, colour variables, selection, zoom, profiles, several files, roughness ----
+testServer(app_path, {
+  set_all(session, use_example = TRUE, id_col = "sample", group_col = "group")
+  check("all downloads are written and sent to the browser (Blob route)",
+        all(vapply(names(writers), function(k) isTRUE(send_file(paste0("x.", if (grepl("pdf", k)) "pdf" else if (grepl("png", k)) "png" else "csv"),
+                                                                  "application/octet-stream", k)), logical(1))))
+  f <- wr("png", ".png")
+  check("PNG export works (with the reference legend strip)", file.exists(f) && file.size(f) > 20000)
+  vals <- choice_values(colour_choices())
+  check("colour choices offer calculated values, single REE, sum of REE and file columns",
+        all(c("c:x", "c:y", "c:Ce_Ceanom", "c:rough", "c:sum_REE", "e:La", "e:Lu") %in% vals))
+  session$setInputs(fill_var = "e:Nd", fill_log = TRUE)
+  check("a single REE as symbol fill, on a log colour scale", identical(fill_values()$label, "Nd") && inherits(fig(), "ggplot") &&
+        !inherits(try(ggplot_build(fig()), silent = TRUE), "try-error"))
+  session$setInputs(spec_color = "c:sum_REE", spec_col_log = TRUE)
+  check("spectra coloured by the sum of REE", inherits(spec_fig(), "ggplot") && is.numeric(spec_long()$.col))
+  # selection kept across the panels
+  s <- user_plot()$row[5]; selected(s); session$flushReact()
+  b <- ggplot_build(fig())
+  check("selected sample: ring and name in the cross-plot", any(vapply(b$data, function(d) "label" %in% names(d) && any(d$label == user_plot()$sample[5]), logical(1))))
+  check("selected sample: highlighted in the spectra and marked in the roughness plot",
+        length(spec_fig()$layers) > length(plot_spectra(spec_long(), modifyList(spec_opts(), list(selected = NULL)))$layers) &&
+        any(vapply(rough_fig()$layers, function(l) inherits(l$geom, "GeomVline"), logical(1))))
+  d <- html(output$detail)
+  check("selected sample: values shown in the side panel", grepl(user_plot()$sample[5], d) && grepl("HREE/LREE", d))
+  session$setInputs(id_extra = "sample")
+  session$setInputs(sel_next = 1)
+  check("next/previous buttons step through the plotted samples", identical(selected(), user_plot()$row[6]))
+  session$setInputs(sel_clear = 1)
+  check("selection can be cleared", is.null(selected()))
+  # zoom
+  session$setInputs(plot_brush = list(xmin = 2, xmax = 4, ymin = 0.7, ymax = 1.2))
+  check("rectangle zoom sets the plot window", isTRUE(all.equal(attr(fig(), "limits")$xlim, c(2, 4))) &&
+        isTRUE(all.equal(attr(fig(), "limits")$ylim, c(0.7, 1.2))))
+  session$setInputs(plot_dblclick = list(x = 1, y = 1))
+  check("double-click zooms out", is.null(zoom()) && !isTRUE(all.equal(attr(fig(), "limits")$xlim, c(2, 4))))
+  session$setInputs(log_axes = TRUE, plot_brush = list(xmin = log10(2), xmax = log10(4), ymin = log10(0.7), ymax = log10(1.2)))
+  check("zoom on log axes is stored in data units", isTRUE(all.equal(zoom()$xlim, c(2, 4))))
+  session$setInputs(log_axes = FALSE)
+  session$setInputs(spec_brush = list(xmin = 3, xmax = 9, ymin = 1e-7, ymax = 1e-5))
+  check("spectra zoom", !is.null(spec_zoom()) && inherits(spec_fig(), "ggplot"))
+  # legend chips
+  session$setInputs(legend_click = list(key = "field:seawater", n = 1))
+  check("legend chips are rendered for fields, arrays and groups",
+        grepl("field:seawater", html(output$legend_ui)) && grepl("Authigenic array", html(output$legend_ui)) && grepl("grp:2", html(output$legend_ui)))
+  session$setInputs(field_types = c("forams", "pore water"))
+  check("a reference type can be hidden", !any(grepl("seawater", legend_items()$key[legend_items()$on])) && inherits(fig(), "ggplot"))
+})
+
+# profiles; numeric group as categories with one shared legend
+testServer(app_path, {
+  pf <- normalizePath(file.path(app_path, "..", "tests", "data", "formats", "pangaea_diss_synthetic.tab"))
+  set_all(session, file = data.frame(name = "p.tab", datapath = pf, size = 1, type = "text/plain"),
+          id_col = "Sample label", group_col = "DOE [day]", group_cont = FALSE)
+  session$flushReact()
+  session$setInputs(fill_var = "x:DOE [day]")
+  b <- ggplot_build(fig())
+  check("numeric group used as categories and as fill: one discrete legend (no colour bar)",
+        length(unique(user_data()$group)) == 10 && b$plot$scales$get_scales("fill")$is_discrete() &&
+        identical(b$plot$scales$get_scales("fill")$name, "DOE [day]") && identical(b$plot$scales$get_scales("shape")$name, "DOE [day]"))
+  session$setInputs(group_cont = TRUE, prof_on = TRUE, prof_var = "x:DOE [day]")
+  check("profile mode: samples connected in the order of a variable, line coloured by it",
+        isTRUE(plot_opts()$profile) && any(vapply(fig()$layers, function(l) inherits(l$geom, "GeomPath") && "colour" %in% names(l$mapping), logical(1))) &&
+        !inherits(try(ggplot_build(fig()), silent = TRUE), "try-error"))
+})
+
+# several files at once; roughness with a missing element
+f1 <- tempfile(fileext = ".csv"); f2 <- tempfile(fileext = ".csv")
+writeLines(c("Sample,Depth [m],La [pmol/kg],Ce [pmol/kg],Pr [pmol/kg],Nd [pmol/kg],Sm [pmol/kg],Eu [pmol/kg],Gd [pmol/kg],Tb [pmol/kg],Dy [pmol/kg],Ho [pmol/kg],Er [pmol/kg],Yb [pmol/kg],Lu [pmol/kg]",
+             "w1,10,20,5,3,14,3,0.8,4,0.7,5,1.3,4.2,4.5,0.8", "w2,500,25,4,3.8,17,3.5,0.9,4.8,0.8,5.8,1.5,5,5.4,0.95",
+             "w3,2000,30,4,4.4,20,4,1.0,5.5,0.9,6.5,1.7,5.6,6.1,1.05"), f1)
+writeLines(c("Sample ID,Core depth (cm),La_ppm,Ce_ppm,Pr_ppm,Nd_ppm,Sm_ppm,Eu_ppm,Gd_ppm,Tb_ppm,Dy_ppm,Ho_ppm,Er_ppm,Tm_ppm,Yb_ppm,Lu_ppm",
+             "c1,1,38.2,79.6,8.83,33.9,5.55,1.08,4.66,0.774,4.68,0.991,2.85,0.405,2.82,0.433",
+             "c2,5,40,85,9.4,36,6,1.2,5,0.8,5,1.05,3,0.42,3,0.45"), f2)
+testServer(app_path, {
+  fin <- data.frame(name = c("water.csv", "sediment.csv"), datapath = c(f1, f2), size = 1, type = "text/csv")
+  set_all(session, file = fin, group_col = "file", id_col = "Sample ID")
+  session$flushReact()
+  rd <- raw_df(); u <- user_data()
+  check("several files are combined, REE aligned, with a 'file' column", nrow(rd) == 5 && all(c("file", "La", "Tm") %in% names(rd)) &&
+        identical(sort(unique(u$group)), c("sediment.csv", "water.csv")))
+  check("each file keeps its unit basis (molar water, mass sediment)",
+        all(u$basis[u$group == "water.csv"] == "molar") && all(u$basis[u$group == "sediment.csv"] == "mass") &&
+        grepl("fbasis_1", html(output$files_ui)))
+  check("sample IDs from both files", identical(u$sample, c("w1", "w2", "w3", "c1", "c2")))
+  session$setInputs(fbasis_2 = "molar")
+  check("the basis of one file can be overridden", all(user_data()$basis == "molar"))
+  session$setInputs(fbasis_2 = "auto")
+  check("roughness without Tm (missing in most samples) is computed for all samples, and the reference data use the same elements",
+        all(is.finite(user_data()$REE_rough)) && !"Tm" %in% ref_cfg()$rough_els && nrow(rough_ref()) > 1000 &&
+        grepl("without Tm", html(output$rough_msg)) && grepl("Pr-Nd-Sm-Gd-Tb-Dy-Ho-Er-Yb-Lu", computed()$roughness_elements[1]))
+  session$setInputs(rough_gap = "interpolate")
+  check("roughness option 'interpolate' runs", all(is.finite(user_data()$REE_rough)) && cfg()$rough_gap == "interpolate")
+})
+
+# filters on two columns (e.g. site and sample type); legend chip; fit my data
+f3 <- tempfile(fileext = ".csv")
+writeLines(c("Sample,Site,Type,La,Ce,Pr,Nd,Sm,Eu,Gd,Tb,Dy,Ho,Er,Tm,Yb,Lu",
+             "a1,A,forams,38,80,8.8,34,5.5,1.1,4.7,0.77,4.7,0.99,2.9,0.41,2.8,0.43",
+             "a2,A,leachate,36,70,8.6,33,5.6,1.1,4.8,0.78,4.8,1.00,2.9,0.41,2.8,0.43",
+             "b1,B,forams,40,85,9.4,36,6,1.2,5,0.8,5,1.05,3,0.42,3,0.45",
+             "b2,B,leachate,41,82,9.5,37,6.1,1.2,5.1,0.82,5.1,1.06,3.1,0.43,3.0,0.46",
+             "c1,C,forams,39,79,9.0,35,5.8,1.15,4.9,0.79,4.9,1.02,3.0,0.42,2.9,0.44"), f3)
+testServer(app_path, {
+  set_all(session, file = data.frame(name = "s.csv", datapath = f3, size = 1, type = "text/csv"), id_col = "Sample", group_col = "Site")
+  session$flushReact()
+  check("filter columns offered (Site, Type)", all(c("Site", "Type") %in% filter_candidates()))
+  session$setInputs(filter_cols = c("Site", "Type"))
+  session$setInputs(flt_2 = c("A", "B"), flt_3 = "forams")
+  check("two filters combine (site A or B, and forams)", identical(user_plot()$sample, c("a1", "b1")) &&
+        sum(plot_status() == "hidden (filter)") == 3 && grepl("left out by the filters", html(output$status)))
+  check("filtered samples are left out of the spectra and the roughness plot too",
+        length(unique(spec_long()$sid)) == 2 && nrow(rough_user()) == 2)
+  session$setInputs(legend_click = list(key = "plotlegend", n = 1))
+  check("legend chip switches the legend in the plot off", !legend_on() && identical(fig()$theme$legend.position, "none"))
+  session$setInputs(flt_2 = c("A", "B", "C"), flt_3 = c("forams", "leachate"))
+  session$setInputs(zoom_data = 1)
+  u <- user_plot()
+  check("'Fit my data' zooms to the plotted samples", !is.null(zoom()) && zoom()$xlim[1] < min(u$x) && zoom()$xlim[2] > max(u$x) &&
+        diff(zoom()$xlim) < 1)
 })
 
 cat("\nAll", cnt, "app checks passed.\n")

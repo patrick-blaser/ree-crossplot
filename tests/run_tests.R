@@ -74,7 +74,25 @@ check("baseline correction: anomaly equal to the baseline gives no anthropogenic
 check("smooth pattern (the standard) has zero roughness", near(ree_ratios(ps, "mass")$REE_rough, 0, 1e-12))
 rough <- ps; rough[c("Tb", "Ho", "Tm")] <- rough[c("Tb", "Ho", "Tm")] * c(1.3, 0.7, 1.3)
 check("a zig-zag heavy tail has clearly positive roughness", ree_roughness(ree_normalise(rough, "mass", NORMALISERS$PAAS_Pourmand2012)) > 0.3)
-check("roughness is NA when elements are missing (interpolated gaps are not used)", is.na(ree_ratios(g, "mass")$REE_rough))
+check("with the full element set, roughness is NA when elements are missing (interpolated gaps are not used)",
+      is.na(ree_ratios(g, "mass", default_cfg(rough_els = ROUGH_ELEMENTS))$REE_rough))
+nr <- ree_normalise(rough, "mass", NORMALISERS$PAAS_Pourmand2012)
+d1 <- function(a, b, c) (nr[, a] * 2 / (nr[, b] + nr[, c]) - 1)^2
+check("full roughness equals the original definition (sum of the 7 neighbour terms)",
+      near(ree_roughness(nr), sqrt(d1("Nd", "Pr", "Sm") + d1("Tb", "Gd", "Dy") + d1("Dy", "Tb", "Ho") + d1("Ho", "Dy", "Er") +
+                                   d1("Er", "Ho", "Tm") + d1("Tm", "Er", "Yb") + d1("Yb", "Tm", "Lu")), 1e-12))
+r_noTm <- ree_roughness(nr, setdiff(ROUGH_ELEMENTS, "Tm"))
+check("an element left out: neighbours skip it (weighted), scaled by 7 / number of terms",
+      near(r_noTm, sqrt((d1("Nd", "Pr", "Sm") + d1("Tb", "Gd", "Dy") + d1("Dy", "Tb", "Ho") + d1("Ho", "Dy", "Er") +
+                         (nr[, "Er"] / (nr[, "Ho"] + (nr[, "Yb"] - nr[, "Ho"]) / 3) - 1)^2 +
+                         (nr[, "Yb"] / (nr[, "Er"] + (nr[, "Lu"] - nr[, "Er"]) / 3) - 1)^2) * 7 / 6), 1e-12))
+gm <- rbind(ps, ps, ps); gm$Tm <- NA
+check("an element missing in most samples is left out automatically; smooth patterns stay at 0",
+      all(near(ree_ratios(gm, "mass")$REE_rough, 0, 1e-12)) && !"Tm" %in% attr(ree_ratios(gm, "mass"), "rough_els"))
+gi <- ps; gi$Tb <- NA
+check("interpolate option: a missing element is filled, a smooth pattern gives ~0",
+      ree_ratios(gi, "mass", default_cfg(rough_els = ROUGH_ELEMENTS, rough_gap = "interpolate"))$REE_rough < 0.01 &&
+      is.na(ree_ratios(gi, "mass", default_cfg(rough_els = ROUGH_ELEMENTS))$REE_rough))
 
 # --- lambda (BLambdaR port) --------------------------------------------------------------
 ci <- as.data.frame(t(LAMBDA_NORM)); bl <- blambda(ci, "mass")
