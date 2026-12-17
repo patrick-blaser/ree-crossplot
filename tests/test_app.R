@@ -375,8 +375,25 @@ testServer(app_path, {
   session$setInputs(flt_2 = c("A", "B", "C"), flt_3 = c("forams", "leachate"))
   session$setInputs(zoom_data = 1)
   u <- user_plot()
+  check("columns with many values are offered as filters too (sample names here)", "Sample" %in% filter_candidates())
   check("'Fit my data' zooms to the plotted samples", !is.null(zoom()) && zoom()$xlim[1] < min(u$x) && zoom()$xlim[2] > max(u$x) &&
         diff(zoom()$xlim) < 1)
+})
+
+# a site column with many values (> 15): picked values are kept, nothing picked = all
+f4 <- tempfile(fileext = ".csv")
+writeLines(c("Sample,Site,La,Ce,Pr,Nd,Sm,Eu,Gd,Tb,Dy,Ho,Er,Tm,Yb,Lu",
+             sprintf("s%02d,Core %02d,38,80,8.8,34,5.5,1.1,4.7,0.77,4.7,0.99,2.9,0.41,2.8,%.3f", 1:80, 1:80, 0.40 + (1:80) / 1000)), f4)
+testServer(app_path, {
+  set_all(session, file = data.frame(name = "m.csv", datapath = f4, size = 1, type = "text/csv"), id_col = "Sample")
+  session$flushReact()
+  session$setInputs(filter_cols = "Site")
+  check("a site column with 80 values is offered as a filter, as a pick list", "Site" %in% filter_candidates() &&
+        grepl("80 values", html(output$filters_ui)))
+  session$setInputs(flt_2 = character(0))
+  check("nothing picked: all samples shown", sum(plot_status() == "plotted") == 80)
+  session$setInputs(flt_2 = c("Core 03", "Core 41"))
+  check("picked sites are kept", identical(user_plot()$sample, c("s03", "s41")))
 })
 
 cat("\nAll", cnt, "app checks passed.\n")

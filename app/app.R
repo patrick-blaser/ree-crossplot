@@ -603,9 +603,9 @@ server <- function(input, output, session) {
     df <- tryCatch(data_in(), error = function(e) NULL); if (is.null(df)) return(character())
     m <- mapping_now(); used <- stats::na.omit(unname(m))
     cand <- setdiff(names(df), used)
-    # columns with 2 to 60 different entries (categories, sites, stations, depths ...)
+    # every column with at least two different entries (sites, sample types, stations, depths ...)
     cand[vapply(cand, function(cn) { v <- trimws(as.character(df[[cn]])); v <- v[!is.na(v) & nzchar(v)]
-                                     n <- length(unique(v)); n >= 2 && n <= 60 }, logical(1))]
+                                     length(unique(v)) >= 2 }, logical(1))]
   })
   observeEvent(filter_candidates(), {
     cur <- intersect(isolate(input$filter_cols), filter_candidates())
@@ -615,22 +615,27 @@ server <- function(input, output, session) {
   filter_values <- function(df, cn) {
     v <- trimws(as.character(df[[cn]])); v[is.na(v) | !nzchar(v)] <- "(empty)"; v
   }
+  FILTER_BOXES <- 15     # up to this many values: tick boxes; more: pick the values to keep (empty = all)
   output$filters_ui <- renderUI({
     cols <- intersect(input$filter_cols, filter_candidates()); if (!length(cols)) return(NULL)
     df <- data_in()
     tagList(lapply(cols, function(cn) {
       lv <- natural_sort(unique(filter_values(df, cn))); id <- filter_id(cn)
       prev <- intersect(isolate(input[[id]]), lv)
-      checkboxGroupInput(id, cn, choices = lv, inline = TRUE, selected = if (length(prev)) prev else lv)
+      if (length(lv) > FILTER_BOXES)
+        selectizeInput(id, sprintf("%s (%d values: pick those to keep)", cn, length(lv)), choices = lv, multiple = TRUE,
+                       selected = prev, options = list(placeholder = "all values", plugins = list("remove_button")))
+      else checkboxGroupInput(id, cn, choices = lv, inline = TRUE, selected = if (length(prev)) prev else lv)
     }))
   })
   filter_ok <- reactive({
     u <- user_all(); if (is.null(u)) return(NULL)
     ok <- rep(TRUE, nrow(u)); df <- data_in()
     for (cn in intersect(input$filter_cols, filter_candidates())) {
-      sel <- input[[filter_id(cn)]]
-      if (is.null(sel)) next                               # not rendered yet: all values
-      ok <- ok & filter_values(df, cn)[u$row] %in% sel
+      sel <- input[[filter_id(cn)]]; v <- filter_values(df, cn)
+      # not rendered yet, or a long list with nothing picked: all values
+      if (is.null(sel) || (!length(sel) && length(unique(v)) > FILTER_BOXES)) next
+      ok <- ok & v[u$row] %in% sel
     }
     ok
   })
